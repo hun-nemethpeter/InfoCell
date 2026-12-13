@@ -1946,3 +1946,47 @@ Use cases:
 - `void ToolFinder::exploreSlotManipulations()`
 
   Discover tool interactions for a simplified case.
+
+2026-12-13
+==========
+
+I plan to launch a developer blog on substack for greater visibility, see `https://infocell.substack.com/` also in hungarian `https://infocellhun.substack.com/`. Currently there is nothing there.
+
+Synthesizing for-loops is a problem now. What is working is the searching part. We can create an expression
+
+```
+for (X in set1.contains(X) == true) { // this is the for loop header, here the X filled by the truth table
+   set2.cotains(X) == true;           // this is the for loop body, here we can use the X value
+}
+```
+
+It does the search in the context. But when we search for a builder the matcher is in `set::iterator()` as
+
+```
+implIterableTraitForSetT.addMethod("iterator")
+        .returnType(at_("Iterator"))
+        .descriptionBegin()
+            .consequences(
+                for_(unknown_(var_("value"))).in(equal(self()("contains")("value", unknown_(w.id.value)), true_()))(self()))
+```
+
+And actually we can find this but the problem is that we got back this call as a result. Hmm.. actually I hacked a fake builder also, so we can actually build a for loop head part (?), so we can end up with `for (x : set.iterator())`. I have to check this. Actually I never tried to build the result.
+
+There are multiple problem with this.
+
+1. the for loop is inheretly a multi part thing, so the we have to create a builder on-the fly in `ToolFinder`. Actually we already doing this in case of captured variables.
+2. We need a body for the for loop.
+
+My current idea is to split the mather part to sub parts, and the `ToolFinder` will assemble a for-loop builder.
+
+One component is to put the connection to the `Iterator::getCurrentNodeValue()`. ( Hmm.. looks like the `Self` is currently now implemented... Maybe I need a separate TODO section. )
+
+```
+    implIteratorTraitForSetT.addMethod("getCurrentNodeValue")
+        .returnType(at_("ValueType"))
+        .descriptionBegin()
+            .consequences(equal(self()("contains")("value", return_()), true_()))
+        .descriptionEnd()
+```
+
+So we can express that if we see a `set.conatins(X) == true` then it is interacting with a for loop iterator. So when `ToolFinder` see a `for set.contains(X) == true` expression it can search for it. Maybe we need a separate context for for-loop iterator for this. Currently this doesn't compile sadly as the compiler doesn't see the `contains` method (`Compiler::compileDescriptionInFunctionAst`). Also we need a block support as the body can contain multiple expression.

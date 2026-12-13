@@ -2047,6 +2047,11 @@ void StdLibAst::createSet()
 
     implIteratorTraitForSetT.addMethod("getCurrentNodeValue")
         .returnType(at_("ValueType"))
+#if 0
+        .descriptionBegin()
+            .consequences(equal(self()("contains")("value", return_()), true_()))
+        .descriptionEnd()
+#endif
         .instructions(
             return_(m_("node") / "value"));
 
