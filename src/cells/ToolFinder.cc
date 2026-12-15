@@ -223,7 +223,7 @@ void ToolFinder::serializeKeyWithParamValue(List& result, CellI& key, CellI& val
             result.add(value[id.value][id.value]);
         }
         paramValueKind = ParamValueKind::Return;
-    } else if (&value.__type__() == &std.ast.Parameter) {
+    } else if (&value.__type__() == &std.ast.Parameter || &value.__type__() == &std.ast.Member) {
         result.add(id.op);
         result.add(id.variable);
         if (value.has(id.value)) {
@@ -545,7 +545,7 @@ void ToolFinder::addKeyWithParamValue(Node*& node, CellI& key, CellI& value, Par
             addValue(node, id.variable);
         }
         paramValueKind = ParamValueKind::Return;
-    } else if (&value.__type__() == &std.ast.Parameter) {
+    } else if (&value.__type__() == &std.ast.Parameter || &value.__type__() == &std.ast.Member) {
         if (value.has(id.value) && value[id.value].has(id.value)) {
             addValue(node, id.op);
             addValue(node, id.value);
@@ -712,8 +712,10 @@ List& ToolFinder::createBuilder(CellI& tool, Map& memberIds, bool hasReturnInEff
 
     for (CellI& parameterKV : tool[id.parameters].__type__()[id.members]) {
         CellI& key = parameterKV[id.key];
-        builder.add(w.ast.parameter(key));
-        builder.add(memberIds.getValue(key));
+        if (memberIds.hasKey(key)) {
+            builder.add(w.ast.parameter(key));
+            builder.add(memberIds.getValue(key));
+        }
     }
     if (hasReturnInEffect) {
         builder.add(id.pop);
@@ -791,6 +793,9 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
 
         if (&currentCell.__type__() == &std.ast.For) {
             if (&memberName == &id.__type__) {
+#if 1
+                solverNode.addForLoopContainer();
+#else
                 solverNode.or_();
 
                 // ast.For as a search expression
@@ -800,6 +805,7 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
                 // ast.For as a value
                 auto& child2 = solverNode.addChild();
                 child2.checkKeyValue(memberName, memberValue);
+#endif
             } else if (&memberName == &id.container) {
                 commandFns[4](solverNode, memberName, memberValue);
             } else if (&memberName == &id.statement) {
@@ -919,6 +925,18 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
         Node& node = *solverNode.m_nodePtr;
         if (solverNode.m_forLoop && !solverNode.m_expectedValue) {
             if (!solverNode.m_capturedValue) {
+                // TODO: check that the matched tool can be an iterator
+                if (CellI* matchedTool = node.m_tool) {
+                    //  astFor = w.ast.for_(w.ast.unknown_(fromX)).in(w.ast.equal(w.ast.call(w.ast._(from), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()))(
+                    //                                                                               ^^^^ this will be the obj, how to extract this cell?
+                    //                                     w.ast.equal(w.ast.call(w.ast._(to), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()));
+                    //
+                    // TODO: here we found fn SetIterator<valueType=Number>::getCurrentNodeValue() -> Number
+                    // TODO: we have to somehow find fn Set<valueType=Number>::iterator() -> SetIterator<valueType=Number>
+                    // TODO: we have to build a builder for the for-loop head: for (X : obj.iterator())
+                    // TODO:                                                            ^^^ hmm how to get obj (which is the "from" cell above) here?
+                    TRACE(toolFinder, "matchedTool: {}", matchedTool->label());
+                }
                 solverNode.m_forLoop->m_matchStatus = SolverStateNode::MatchStatus::failed;
                 ret                                 = std::make_unique<List>(w, std.Cell);
                 return;
@@ -2857,7 +2875,7 @@ void ToolFinder::findConversionToolsByContainer2(ToolFinder& localContext, CellI
         Ast::Base& astFor = w.ast.for_(w.ast.unknown_(fromX)).in(w.ast.equal(w.ast.call(w.ast._(from), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()))(
             w.ast.equal(w.ast.call(w.ast._(to), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()));
         auto& promptToTest = compiler.compileAsPrompt(astFor);
-        // spdlog::get("toolFinderGraphviz")->set_level(spdlog::level::trace);
+        spdlog::get("toolFinderGraphviz")->set_level(spdlog::level::trace);
         auto buildersPtr = findBuildersForDescription(promptToTest, DescriptionKind::consequence);
         std::cout << "";
 
@@ -2902,9 +2920,9 @@ void ToolFinder::exploreSlotManipulations()
         if (tool.missing(id.returnType)) {
             continue;
         }
+        auto& parameters  = static_cast<Map&>(tool[id.parameters].__type__()[id.members]);
         CellI& returnType = tool[id.returnType];
         if (&returnType == &std.Boolean) {
-            auto& parameters            = static_cast<Map&>(tool[id.parameters].__type__()[id.members]);
             bool allInputParamIsBoolean = true;
             for (auto& parameter : parameters) {
                 CellI& parameterType = parameter[id.value][id.type];
@@ -2957,6 +2975,17 @@ void ToolFinder::exploreSlotManipulations()
             continue;
         }
         if (&returnType != &std.Number) {
+            continue;
+        }
+        bool allInputParamIsNumber = true;
+        for (auto& parameter : parameters) {
+            CellI& parameterType = parameter[id.value][id.type];
+            if (&parameterType != &std.Number) {
+                allInputParamIsNumber = false;
+                break;
+            }
+        }
+        if (!allInputParamIsNumber) {
             continue;
         }
 

@@ -2020,12 +2020,14 @@ void StdLibAst::createSet()
 
     implIterableTraitForSetT.addMethod("iterator")
         .returnType(at_("Iterator"))
+#if 0
         .descriptionBegin()
             .consequences(
                 for_(unknown_(var_("value"))).in(equal(self()("contains")("value", unknown_(w.id.value)), true_()))(self()))
             .selfBuilders(
                 for_(unknown_(var_("value"))).in(self()("iterator"))(self()))
             .descriptionEnd()
+#endif
         .instructions(
             return_(new_(at_("Iterator"), "constructor")("set", self())));
 
@@ -2047,11 +2049,9 @@ void StdLibAst::createSet()
 
     implIteratorTraitForSetT.addMethod("getCurrentNodeValue")
         .returnType(at_("ValueType"))
-#if 0
         .descriptionBegin()
-            .consequences(equal(self()("contains")("value", return_()), true_()))
+            .consequences(equal(m_("set")("contains")("value", return_()), true_()))
         .descriptionEnd()
-#endif
         .instructions(
             return_(m_("node") / "value"));
 

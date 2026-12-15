@@ -2358,7 +2358,9 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
             }
         }
         auto& member = static_cast<Ast::Member&>(astStruct.members().getValue(memberKey));
-        return member;
+        auto& type   = getCompiledTypeFromResolvedType(member[id.type]);
+        auto& ret    = w.ast.member(memberKey, type);
+        return ret;
     } else if (&ast.__type__() == &std.ast.Parameter) {
         if (!astFunctionPtr) {
             panic("Referencing a function parameter, but there is no function!");
@@ -2492,6 +2494,8 @@ CellI& Compiler::compileDescriptionInFunctionAst(CellI& ast, Ast::Function& astF
             return ret;
         }
 
+        return ast;
+    } else if (&ast.__type__() == &std.ast.Member) {
         return ast;
     } else if (&ast.__type__() == &std.ast.Parameter) {
         if (astFunction.has(id.primitiveTool)) {
