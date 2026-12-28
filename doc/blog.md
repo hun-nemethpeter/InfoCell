@@ -1990,3 +1990,31 @@ One component is to put the connection to the `Iterator::getCurrentNodeValue()`.
 ```
 
 So we can express that if we see a `set.conatins(X) == true` then it is interacting with a for loop iterator. So when `ToolFinder` see a `for set.contains(X) == true` expression it can search for it. Maybe we need a separate context for for-loop iterator for this. Currently this doesn't compile sadly as the compiler doesn't see the `contains` method (`Compiler::compileDescriptionInFunctionAst`). Also we need a block support as the body can contain multiple expression.
+
+2026-12-28
+==========
+
+Maybe I should just ditch the idea of hierarchical equations. So currently I use the default parameter syntax for known parameter values in a function calls. What if I just create a "default values syntax" thing for for loops?
+
+So we can write, that already:
+```
+obj.fn(param=value)
+```
+
+I can just write down every value of X in the for header. I have to extend the `Ast::For` class with a parameter value list or something.
+
+```
+for X = [1, 2, 3, 4] in set1;
+      ^^^^^^^^^^^^^^
+                    just prefilling the ToolFinder for the set1 container with these values
+```
+
+the search part is just
+
+```
+for (X in set1) { // this is the for loop header, here the X filled by the truth table
+   set2.cotains(X) == true;           // this is the for loop body, here we can use the X value
+}
+```
+
+Serializing this list maybe need a new `op next` op cell or something like that. Probably the the first value can remain `op value`.
