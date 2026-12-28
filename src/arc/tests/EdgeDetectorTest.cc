@@ -1105,6 +1105,7 @@ TEST_F(EdgeDetectorTest, EdgeTestWithArc_0ca9ddb6_Train1Input)
     expectedShapesCount(3);
     expectedShapeEdgeCounts({ { 1, 3 }, { 2, 1 }, { 3, 1 } });
 
+    setOutputSVGName("EdgeTestWithArc_0ca9ddb6_Train1Output");
     detect(R"([[0,0,0,0,0,0,0,0,0],
                [0,0,0,0,0,0,0,0,0],
                [0,4,0,4,0,0,0,0,0],
