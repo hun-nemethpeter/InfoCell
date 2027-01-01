@@ -47,6 +47,9 @@ protected:
     void activateOpSubtract();
     void activateOpWhile();
 
+    CellI& resolveMethod(CellI& call);
+    void pushStackFrame(CellI& call, CellI& method);
+    void popStackFrame(CellI& method);
     void saveOpState(List& opStates, CellI& op);
     void loadOpState(CellI& opState);
 

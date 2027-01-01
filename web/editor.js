@@ -889,8 +889,8 @@ function showCode(){
  '<pre>'+lines.split('\n').map(l=>{
   let lit=false;
   if(ev&&!ev.error){
-   if(ev.phase==='push')lit=l.includes('stackFrame =')||l.includes('method.set(w.id.stack');
-   else if(ev.phase==='pop')lit=l.includes('loadOpState')||l.includes('previousMethod.set');
+   if(ev.phase==='push')lit=l.includes('pushStackFrame(');
+   else if(ev.phase==='pop')lit=l.includes('popStackFrame(');
    else if(ev.phase==='parameters')lit=l.includes('currentParam');
    else if(ev.phase==='passive')lit=l.includes('swap');
    else if(ev.phase==='result')lit=/self.set\((w\.)?id.value|cell\.(set|erase)\(key/.test(l);

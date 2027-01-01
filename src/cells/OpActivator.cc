@@ -292,104 +292,12 @@ void OpActivator::activateOpCall()
             }
         }
     } else if (m_currentState == &state.stackPushAndCall) {
-        CellI& methodName = self[w.id.method][w.id.value];
-        CellI& stack      = self[w.id.parentFunction][w.id.stack];
-
-        CellI* methodPtr = nullptr;
-        if (&methodName.__type__() == &w.std.String) {
-            auto& parametersMap = dynamic_cast<Map&>(self[w.id.parameters]);
-            auto& selfSlot      = parametersMap.getValue(id.self);
-            CellI& inputSelf    = selfSlot[w.id.value];
-            auto& methodsMap    = dynamic_cast<Map&>(inputSelf[w.id.__type__][w.id.methods]);
-            methodPtr           = &methodsMap.getValue(methodName);
-            // printIndent();
-            // std::cout << "inputSelf type: " << inputSelf[w.id.__type__].label() << std::endl;
-        } else {
-            methodPtr = &self[w.id.method][w.id.value];
-        }
-        CellI& method = (*methodPtr);
-
-        CellI& stackFrame = *new Object(w, w.std.StackFrame);
-        stackFrame.set(w.id.method, method);
-
-        // The compiler already describes every parameter, including self.
-        CellI& inputIndex = method.has(id.parametersType)
-            ? static_cast<CellI&>(*new Object(w, method[id.parametersType]))
-            : static_cast<CellI&>(*new Index(w));
-        if (self.has(w.id.parameters)) {
-            CellI& parametersType = self[w.id.parameters].__type__();
-            bool parametersIsAMap = dynamic_cast<Map*>(&self[id.parameters]) || parametersType.has(id.fullyQualifiedName);
-            if (parametersIsAMap) {
-                for (CellI& parameter : self[w.id.parameters]) {
-                    inputIndex.set(parameter[w.id.key], parameter[w.id.value][w.id.value]);
-                    // printIndent();
-                    // std::cout << parameter[w.id.key].label() << ":" << parameter[w.id.value][w.id.value].label() << std::endl;
-                }
-            } else {
-                for (auto& parameterKV : parametersType[id.members]) {
-                    auto& key = parameterKV[id.key];
-                    CellI& parameterObj = self[id.parameters];
-                    auto& parameter     = parameterObj[key];
-                    inputIndex.set(key, parameter[w.id.value]);
-                }
-            }
-        }
-        stackFrame.set(w.id.input, inputIndex);
-
-        if (method.has(w.id.localVars)) {
-            CellI& localVarsList = method[w.id.localVars].membersList();
-            auto& localVarsIndex = *new Object(w, method[w.id.localVars].__type__(), "StackLocalVarsIndex");
-            for (CellI& slot : localVarsList) {
-                localVarsIndex.set(slot[w.id.key], *new Object(w, w.std.op.Var));
-            }
-            stackFrame.set(w.id.localVars, localVarsIndex);
-        }
-
-        CellI& newStackListNode = *new Object(w, w.std.ListNode);
-        newStackListNode.set(w.id.value, stackFrame);
-        newStackListNode.set(w.id.previous, stack);
-        stack.set(w.id.next, newStackListNode);
-
-        CellI& previousMethod = stack[w.id.value][w.id.method];
-        //        std::cout << "previous method " << previousMethod.label() << std::endl;
-        //        std::cout << "next     method " << method.label() << std::endl;
-
-        //        std::cout << "erase" << std::endl;
-        method.erase(w.id.value);
-        method.set(w.id.stack, newStackListNode);
-        self.set(w.id.state, state.stackPop);
-        previousMethod.set(w.id.lastOp, self);
-
-        if (method.has(w.id.state) && (&method[w.id.state] != &state.ready)) {
-            //            std::cout << "recursive call for " << method.__type__().label() << std::endl;
-            List& cellPath = *new List(w, w.std.op.Base);
-            CellI& lastOp  = method[w.id.lastOp];
-            for (CellI* currentOp = &lastOp; currentOp != &method; currentOp = (*currentOp).has(w.id.parent) ? &(*currentOp)[w.id.parent] : &(*currentOp)[w.id.previous]) {
-                CellI& op = *currentOp;
-                //                std::cout << "         [" << op.__type__().label() << ":" << op[w.id.state].label() << "]" << std::endl;
-                saveOpState(cellPath, op);
-            }
-            saveOpState(cellPath, method);
-            method.set(w.id.state, state.ready);
-            stackFrame.set(w.id.ops, cellPath);
-            //            std::cout << std::endl;
-        }
+        auto& method = resolveMethod(self);
+        pushStackFrame(self, method);
         m_previousCell = m_currentCell;
         m_currentCell  = &method;
     } else if (m_currentState == &state.stackPop) {
-        CellI& methodName = self[w.id.method][w.id.value];
-        CellI* methodPtr = nullptr;
-        if (&methodName.__type__() == &w.std.String) {
-            auto& parametersMap = dynamic_cast<Map&>(self[w.id.parameters]);
-            auto& selfSlot      = parametersMap.getValue(id.self);
-            CellI& inputSelf    = selfSlot[w.id.value];
-            auto& methodsMap    = dynamic_cast<Map&>(inputSelf[w.id.__type__][w.id.methods]);
-            methodPtr           = &methodsMap.getValue(methodName);
-            // TODO: cache the method obj
-        } else {
-            methodPtr = &self[w.id.method][w.id.value];
-        }
-        CellI& method = (*methodPtr);
+        auto& method = resolveMethod(self);
         if (method.has(w.id.value)) {
             self.set(w.id.value, method[w.id.value]);
             // printIndent();
@@ -399,6 +307,81 @@ void OpActivator::activateOpCall()
         m_previousCell = m_currentCell;
         m_currentCell  = &self[w.id.previous];
         self.set(w.id.state, state.ready);
+    }
+}
+
+CellI& OpActivator::resolveMethod(CellI& call)
+{
+    auto& target = call[id.method][id.value];
+    if (&target.__type__() != &std.String) {
+        return target;
+    }
+
+    auto& parameters = dynamic_cast<Map&>(call[id.parameters]);
+    auto& receiver = parameters.getValue(id.self)[id.value];
+
+    return dynamic_cast<Map&>(receiver.__type__()[id.methods]).getValue(target);
+}
+
+void OpActivator::pushStackFrame(CellI& call, CellI& method)
+{
+    auto& caller = call[id.parentFunction][id.stack];
+    auto& node = Object::createStack(method, &caller);
+    auto& frame = node[id.value];
+    try {
+        auto& input = frame[id.input];
+        if (call.has(id.parameters)) {
+            auto& args = call[id.parameters];
+            auto& type = args.__type__();
+            if (dynamic_cast<Map*>(&args) || type.has(id.fullyQualifiedName)) {
+                for (auto& arg : args) {
+                    input.set(arg[id.key], arg[id.value][id.value]);
+                }
+            } else {
+                for (auto& slot : type[id.members]) {
+                    auto& key = slot[id.key];
+                    input.set(key, args[key][id.value]);
+                }
+            }
+        }
+
+        method.erase(id.value);
+        call.set(id.state, std.op.Call.State.stackPop);
+        caller[id.value][id.method].set(id.lastOp, call);
+        if (method.has(id.state) && &method[id.state] != &std.op.State.ready) {
+            // Save the suspended invocation before reusing its instructions.
+            auto& states = *new List(w, std.op.SavedState);
+            frame.set(id.ops, states);
+            for (CellI* op = &method[id.lastOp]; op != &method;) {
+                saveOpState(states, *op);
+                op = &(*op)[op->has(id.parent) ? id.parent : id.previous];
+            }
+            saveOpState(states, method);
+            method.set(id.state, std.op.State.ready);
+        }
+    } catch (...) {
+        Object::releaseStackNode(node);
+        throw;
+    }
+}
+
+void OpActivator::popStackFrame(CellI& method)
+{
+    auto& node = method[id.stack];
+    auto& frame = node[id.value];
+    if (frame.has(id.ops)) {
+        for (auto& saved : frame[id.ops]) {
+            loadOpState(saved);
+        }
+    } else {
+        method.set(id.state, std.op.State.ready);
+    }
+
+    if (node[id.previous].has(id.value)) {
+        Object::releaseStackNode(node);
+    } else {
+        // A manually created root remains available until clearStack().
+        m_currentCell = &id.emptyObject;
     }
 }
 
@@ -560,48 +543,7 @@ void OpActivator::activateOpFunction()
     } else if (m_currentState == &state.activateOp) {
         m_previousCell = m_currentCell;
         m_currentCell  = &self[w.id.previous];
-
-        CellI& stackNode  = self[w.id.stack];
-        CellI& stackFrame = stackNode[w.id.value];
-        // printIndent();
-        //        std::cout << "return " << std::endl;
-        //        std::cout << "return " << self.label() << std::endl;
-        if (stackFrame.has(w.id.ops)) {
-            for (CellI& opState : stackFrame[w.id.ops]) {
-                loadOpState(opState);
-                delete &opState;
-            }
-            static_cast<List&>(stackFrame[w.id.ops]).clear();
-            delete &stackFrame[w.id.ops];
-            stackFrame.erase(w.id.ops);
-        } else {
-            self.set(w.id.state, state.ready);
-        }
-        if (self[w.id.stack][w.id.previous].has(w.id.value)) {
-            CellI& inputIndex         = stackFrame[w.id.input];
-            CellI& previousStackNode  = self[w.id.stack][w.id.previous];
-            CellI& previousStackFrame = previousStackNode[w.id.value];
-            CellI& previousMethod     = previousStackFrame[w.id.method];
-            previousMethod.set(w.id.stack, previousStackNode);
-            previousStackNode.erase(w.id.next);
-            delete &inputIndex;
-            if (stackFrame.has(w.id.localVars)) {
-                CellI& localVarsList  = self[w.id.localVars].membersList();
-                CellI& localVarsIndex = stackFrame[w.id.localVars];
-                for (CellI& slot : localVarsList) {
-                    delete &localVarsIndex[slot[w.id.key]];
-                }
-                delete &localVarsIndex;
-            }
-            delete &stackFrame;
-            delete &stackNode;
-            if (m_currentCell == &w.id.emptyObject) {
-                std::cout << "";
-            }
-        } else {
-            self.set(w.id.state, state.ready);
-            m_currentCell = &w.id.emptyObject;
-        }
+        popStackFrame(self);
         if (m_debugFunctionCalls) {
             m_indent--;
         }

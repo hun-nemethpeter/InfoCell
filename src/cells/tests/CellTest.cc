@@ -14,6 +14,7 @@
 #include "arc/hybridcells/Grid.h"
 #include "cells/Cells.h"
 #include "cells/Compiler.h"
+#include "cells/OpActivator.h"
 #include "tui/App.h"
 
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
@@ -147,6 +148,7 @@ TEST_F(CellTest, ForLoop)
     EXPECT_TRUE(colorObj.has("red"));
     EXPECT_TRUE(colorObj.has("green"));
     EXPECT_TRUE(colorObj.has("blue"));
+    Object::clearStack(forLoopTestFn);
 }
 
 TEST_F(CellTest, CompilerSmokeTest)
@@ -606,6 +608,7 @@ TEST_F(CellTest, ToolFinderTestForMap)
 
     // actually use the generated tool
     resultTool();
+    Object::clearStack(addFn);
 
     // test the tool usage effect
     CellI& result = mapObj.method(w.name("getValue"), { id.key, w.name("key1") });
@@ -742,6 +745,149 @@ TEST_F(CellTest, PrintArcCodes)
     printMethodInType(arc.Frame, "processAdjacentPixel");
 }
 
+TEST_F(CellTest, IndirectRecursiveCall)
+{
+    // A calls B once. B calls A again, this time taking the base case.
+    Object a(w, std.op.Function), b(w, std.op.Function);
+    Object refA(w, std.op.ConstVar), refB(w, std.op.ConstVar);
+    Object callA(w, std.op.Call), callB(w, std.op.Call);
+    Object branch(w, std.op.If), condition(w, std.op.Var);
+    for (auto* op : { &a, &b, &callA, &callB, &branch }) {
+        op->set(id.state, std.op.State.ready);
+    }
+    refA.set(id.value, a);
+    refB.set(id.value, b);
+    callA.set(id.method, refA);
+    callA.set(id.parentFunction, b);
+    callB.set(id.method, refB);
+    callB.set(id.parentFunction, a);
+    branch.set(id.condition, condition);
+    branch.set(id.then, callB);
+    a.set(id.op, branch);
+    b.set(id.op, callA);
+
+    const int before = CellI::s_constructed - CellI::s_destructed;
+    a.createSelfStack();
+    auto& outer = a[id.stack];
+    for (int i = 0; i < 2; ++i) {
+        condition.set(id.value, w.true_);
+        OpActivator runner(a);
+        auto advanceTo = [&](CellI& target) {
+            for (int step = 0; step < 32 && !runner.finished(); ++step) {
+                runner.step();
+                if (&runner.current() == &target) return true;
+            }
+            return false;
+        };
+
+        ASSERT_TRUE(advanceTo(b));
+        auto& middle = b[id.stack];
+        EXPECT_EQ(&middle[id.previous], &outer);
+        EXPECT_EQ(&outer[id.next], &middle);
+        condition.set(id.value, w.false_);
+
+        ASSERT_TRUE(advanceTo(a));
+        auto& inner = a[id.stack];
+        ASSERT_NE(&inner, &outer);
+        EXPECT_EQ(&inner[id.previous], &middle);
+        EXPECT_EQ(&middle[id.next], &inner);
+        EXPECT_EQ(&inner[id.value][id.method], &a);
+
+        // A2 has returned to B. The caller still owns the live outer chain.
+        ASSERT_TRUE(advanceTo(callA));
+        EXPECT_FALSE(a.has(id.stack));
+        EXPECT_EQ(&b[id.stack], &middle);
+        EXPECT_FALSE(middle.has(id.next));
+        EXPECT_EQ(&outer[id.next], &middle);
+
+        // B has returned to A1. Its original root must still be usable.
+        ASSERT_TRUE(advanceTo(callB));
+        EXPECT_FALSE(b.has(id.stack));
+        EXPECT_EQ(&a[id.stack], &outer);
+        EXPECT_FALSE(outer.has(id.next));
+        ASSERT_TRUE(advanceTo(id.emptyObject));
+        EXPECT_TRUE(runner.finished());
+        EXPECT_EQ(&a[id.stack], &outer);
+    }
+    Object::clearStack(a);
+    EXPECT_FALSE(a.has(id.stack));
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+}
+
+TEST_F(CellTest, StandaloneCallStack)
+{
+    Object caller(w, std.op.Function), callee(w, std.op.Function);
+    Object call(w, std.op.Call), ref(w, std.op.ConstVar), body(w, std.op.Same);
+    ref.set(id.value, callee);
+    call.set(id.method, ref);
+    call.set(id.parentFunction, caller);
+    body.set(id.state, std.op.State.ready);
+    body.set(id.lhs, ref);
+    body.set(id.rhs, ref);
+    callee.set(id.op, body);
+
+    const int before = CellI::s_constructed - CellI::s_destructed;
+    call.runAsCall();
+    EXPECT_FALSE(caller.has(id.stack));
+    EXPECT_FALSE(callee.has(id.stack));
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+
+    caller.createSelfStack();
+    auto& root = caller[id.stack];
+    call.runAsCall();
+    EXPECT_EQ(&caller[id.stack], &root);
+    EXPECT_FALSE(root.has(id.next));
+    Object::clearStack(caller);
+
+    // Interrupt the call after push, before the callee can run.
+    callee.erase(id.op);
+    EXPECT_THROW(call.runAsCall(), const char*);
+    EXPECT_FALSE(caller.has(id.stack));
+    EXPECT_FALSE(callee.has(id.stack));
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+}
+
+TEST_F(CellTest, StackStorageLifetime)
+{
+    Object fn(w, std.op.Function);
+    auto& methods = getStruct("test::TestStruct")[id.methods][id.index];
+    auto& schema = methods[w.name("factorial")][id.value][id.value][id.parametersType];
+    Object vars(w, schema);
+    fn.set(id.localVars, vars);
+    for (bool typed : { false, true }) {
+        if (typed) fn.set(id.parametersType, schema);
+        const int before = CellI::s_constructed - CellI::s_destructed;
+        for (int i = 0; i < 10; ++i) {
+            fn.createSelfStack();
+            auto& frame = fn[id.stack][id.value];
+            EXPECT_THROW(fn.createSelfStack(), const char*);
+            EXPECT_EQ(&fn[id.stack][id.value], &frame);
+            EXPECT_EQ(&frame[id.localVars][id.input].__type__(), &std.op.Var);
+            auto& input = frame[id.input];
+            input.set(id.input, _1_);
+            input.erase(id.input);
+            input.set(id.input, _2_);
+            Object::clearStack(fn);
+            EXPECT_FALSE(fn.has(id.stack));
+            Object::clearStack(fn);
+        }
+        EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+    }
+}
+
+TEST_F(CellTest, MethodReleasesStackOnParameterError)
+{
+    Object receiver(w, getStruct("test::TestStruct"));
+    auto& name = w.name("factorial");
+    auto& fn = receiver.__type__()[id.methods][id.index][name][id.value][id.value];
+    auto& missing = w.name("notAParameter");
+    const int before = CellI::s_constructed - CellI::s_destructed;
+    EXPECT_THROW(receiver.method(name, { missing, _1_ }), const char*);
+    EXPECT_FALSE(fn.has(id.stack));
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+    EXPECT_EQ(&receiver.method(name, { id.input, _3_ }), &_6_);
+}
+
 TEST_F(CellTest, RecursiveCall)
 {
     auto& TestStruct = getStruct("test::TestStruct");
@@ -761,7 +907,7 @@ TEST_F(CellTest, RecursiveCall)
     int liveCells = CellI::s_constructed - CellI::s_destructed;
     for (int i = 0; i < 10; ++i) {
         EXPECT_EQ(&testNumber.method(w.name("factorial"), { id.input, _5_ }), &w.pools.numbers.get(120));
-        testNumber.clearStack(factorialMethod);
+        EXPECT_FALSE(factorialMethod.has(id.stack));
     }
     liveCells = CellI::s_constructed - CellI::s_destructed - liveCells;
     EXPECT_EQ(liveCells, 0);

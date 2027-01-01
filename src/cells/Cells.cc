@@ -2,6 +2,7 @@
 #include "OpActivator.h"
 #include "World.h"
 
+#include <algorithm>
 #include <utility>
 
 #pragma warning(disable : 4996)
@@ -262,7 +263,7 @@ Object::Object(World& w, CellI& type, CellI& constructor, const std::string& lab
     m_type(type)
 {
     m_members[&w.id.__type__] = &type;
-    getMethod(constructor)();
+    invokeMethod(constructor, {});
 }
 
 Object::Object(World& w, CellI& type, CellI& constructor, Param param1, const std::string& label) :
@@ -271,9 +272,7 @@ Object::Object(World& w, CellI& type, CellI& constructor, Param param1, const st
 {
     m_members[&w.id.__type__] = &type;
 
-    CellI& method = getMethod(constructor);
-    setFnParam(method, param1);
-    method();
+    invokeMethod(constructor, {param1});
 }
 
 Object::Object(World& w, CellI& type, CellI& constructor, Param param1, Param param2, const std::string& label) :
@@ -282,10 +281,7 @@ Object::Object(World& w, CellI& type, CellI& constructor, Param param1, Param pa
 {
     m_members[&w.id.__type__] = &type;
 
-    CellI& method = getMethod(constructor);
-    setFnParam(method, param1);
-    setFnParam(method, param2);
-    method();
+    invokeMethod(constructor, {param1, param2});
 }
 
 Object::Object(World& w, CellI& type, CellI& constructor, Param param1, Param param2, Param param3, const std::string& label) :
@@ -294,11 +290,7 @@ Object::Object(World& w, CellI& type, CellI& constructor, Param param1, Param pa
 {
     m_members[&w.id.__type__] = &type;
 
-    CellI& method = getMethod(constructor);
-    setFnParam(method, param1);
-    setFnParam(method, param2);
-    setFnParam(method, param3);
-    method();
+    invokeMethod(constructor, {param1, param2, param3});
 }
 
 bool Object::s_debugFunctionCalls = false;
@@ -310,12 +302,7 @@ Object::Object(World& w, CellI& type, CellI& constructor, Param param1, Param pa
 {
     m_members[&w.id.__type__] = &type;
 
-    CellI& method = getMethod(constructor);
-    setFnParam(method, param1);
-    setFnParam(method, param2);
-    setFnParam(method, param3);
-    setFnParam(method, param4);
-    method();
+    invokeMethod(constructor, {param1, param2, param3, param4});
 }
 
 Object::~Object()
@@ -369,21 +356,24 @@ void Object::erase(CellI& key)
 void Object::createSelfStack()
 {
     createStack(*this);
-    initLocalVars(*this);
 }
 
 void Object::createSelfStack(Param param1)
 {
     createSelfStack();
-    setFnParam(*this, param1);
+    try {
+        setFnParam(*this, param1);
+    } catch (...) {
+        clearStack(*this);
+        throw;
+    }
 }
 
 void Object::runAsCall()
 {
-    Object& method = static_cast<Object&>(get(w.id.method));
-    method.createSelfStack();
-    set(w.id.stack, method);
-
+    auto& caller = get(w.id.parentFunction);
+    if (caller.has(w.id.stack)) return (*this)();
+    std::unique_ptr<CellI, decltype(&releaseStack)> root(&createStack(caller), releaseStack);
     (*this)();
 }
 
@@ -404,7 +394,7 @@ CellI& Object::operator[](CellI& key)
 
 void Object::destructor()
 {
-    getMethod(w.id.destructor)();
+    invokeMethod(w.id.destructor, {});
 }
 
 CellI& Object::method(const std::string& key)
@@ -414,52 +404,27 @@ CellI& Object::method(const std::string& key)
 
 CellI& Object::method(CellI& key)
 {
-    CellI& method = getMethod(key);
-    method();
-
-    return getFnValue(method);
+    return getFnValue(invokeMethod(key, {}));
 }
 
 CellI& Object::method(CellI& key, Param param1)
 {
-    CellI& method = getMethod(key);
-    setFnParam(method, param1);
-    method();
-
-    return getFnValue(method);
+    return getFnValue(invokeMethod(key, {param1}));
 }
 
 CellI& Object::method(CellI& key, Param param1, Param param2)
 {
-    CellI& method = getMethod(key);
-    setFnParam(method, param1);
-    setFnParam(method, param2);
-    method();
-
-    return getFnValue(method);
+    return getFnValue(invokeMethod(key, {param1, param2}));
 }
 
 CellI& Object::method(CellI& key, Param param1, Param param2, Param param3)
 {
-    CellI& method = getMethod(key);
-    setFnParam(method, param1);
-    setFnParam(method, param2);
-    setFnParam(method, param3);
-    method();
-
-    return getFnValue(method);
+    return getFnValue(invokeMethod(key, {param1, param2, param3}));
 }
 
 CellI& Object::method(CellI& key, Param param1, Param param2, Param param3, Param param4)
 {
-    CellI& method = getMethod(key);
-    setFnParam(method, param1);
-    setFnParam(method, param2);
-    setFnParam(method, param3);
-    setFnParam(method, param4);
-    method();
-
-    return getFnValue(method);
+    return getFnValue(invokeMethod(key, {param1, param2, param3, param4}));
 }
 
 bool Object::hasMethod(CellI& key)
@@ -472,71 +437,168 @@ CellI& Object::getMethod(CellI& key)
     if (__type__().has(w.id.methods)) {
         CellI& methodsIndex = __type__()[w.id.methods][w.id.index];
         if (methodsIndex.has(key)) {
-            CellI& method = methodsIndex[key][w.id.value][w.id.value];
-            createStack(method);
-            initLocalVars(method);
-            setSelf(method);
-            return method;
+            return methodsIndex[key][w.id.value][w.id.value];
         }
     }
 
     throw "No such method!";
 }
 
-void Object::createStack(CellI& method)
+CellI& Object::invokeMethod(CellI& key, std::initializer_list<Param> args)
 {
-    CellI& inputIndex = method.has(w.id.parametersType)
-        ? static_cast<CellI&>(*new Object(w, method[w.id.parametersType], "StackFrame1.InputIndex"))
-        : static_cast<CellI&>(*new Index(w, "StackFrame1.InputIndex"));
-    Object& stackFrame    = *new Object(w, w.std.StackFrame, "StackFrame1");
-    Object& stackListNode0 = *new Object(w, w.std.ListNode, "StackListNode0");
-    Object& stackListNode1 = *new Object(w, w.std.ListNode, "StackListNode1");
-    stackFrame.set(w.id.method, method);
-    stackFrame.set(w.id.input, inputIndex);
+    auto& method = getMethod(key);
+    std::unique_ptr<CellI, decltype(&releaseStack)> root(&createStack(method), releaseStack);
+    setSelf(method);
+    for (auto arg : args) setFnParam(method, arg);
+    method();
+    return method; // The result lives on method.value, outside the stack.
+}
 
-    stackListNode0.set(w.id.next, stackListNode1);
-    stackListNode1.set(w.id.value, stackFrame);
-    stackListNode1.set(w.id.previous, stackListNode0);
-    method.set(w.id.stack, stackListNode1);
+namespace {
+// An untyped input index owns its dynamic schema, but borrows the arguments.
+// Index objects elsewhere may share their type, so limit this ownership to frames.
+class FrameInputs final : public Index
+{
+public:
+    explicit FrameInputs(World& w) : Index(w, "StackFrame.InputIndex") {}
+
+    void erase(CellI& key) override
+    {
+        if (!has(key) || &key == &w.id.__type__) return;
+        auto& descriptor = m_type->m_members.getValue(key);
+        Index::erase(key);
+        delete &descriptor;
+    }
+
+    ~FrameInputs() override
+    {
+        while (!m_members.empty()) erase(*m_members.begin()->first);
+        delete &m_type->m_members;
+        delete m_type;
+    }
+};
+}
+
+CellI& Object::createStack(CellI& method, CellI* caller)
+{
+    auto& w = method.w;
+    auto& id = w.id;
+    if (method.has(id.stack)) {
+        // A recursive call can reuse the caller's method or a suspended ancestor.
+        auto& current = method[id.stack];
+        if (!caller || (&current != caller && !current.has(id.next))) {
+            throw "Cannot overwrite an existing stack";
+        }
+    }
+    auto sentinel = caller ? nullptr : std::make_unique<Object>(w, w.std.ListNode, "StackListNode0");
+    auto& previous = caller ? *caller : *sentinel;
+    if (previous.has(id.next)) throw "Caller already has an active child";
+
+    auto frame = std::make_unique<Object>(w, w.std.StackFrame, caller ? "" : "StackFrame1");
+    auto node = std::make_unique<Object>(w, w.std.ListNode, caller ? "" : "StackListNode1");
+    std::unique_ptr<CellI> input;
+    if (method.has(id.parametersType)) {
+        input = std::make_unique<Object>(w, method[id.parametersType], caller ? "" : "StackFrame1.InputIndex");
+    } else {
+        input = std::make_unique<FrameInputs>(w);
+    }
+    frame->set(id.method, method);
+    frame->set(id.input, *input);
+    node->set(id.value, *frame);
+    node->set(id.previous, previous);
+    previous.set(id.next, *node);
+    try {
+        method.set(id.stack, *node);
+    } catch (...) {
+        previous.erase(id.next);
+        throw;
+    }
+
+    sentinel.release();
+    input.release();
+    auto& stackFrame = *frame.release();
+    auto& stackNode = *node.release();
+    try {
+        initLocalVars(method, stackFrame);
+    } catch (...) {
+        releaseStackNode(stackNode);
+        throw;
+    }
+    return stackNode;
 }
 
 void Object::clearStack(CellI& method)
 {
-    CellI* stackListNode1 = &method["stack"];
-    CellI* stackListNode0 = &(*stackListNode1)["previous"];
-    CellI* stackFrame     = &(*stackListNode1)["value"];
-    CellI* inputIndex     = &(*stackFrame)["input"];
-    if (method.has("localVars")) {
-        CellI* localVarsIndex = &(*stackFrame)["localVars"];
-        delete localVarsIndex;
-        // TODO
+    auto& id = method.w.id;
+    if (!method.has(id.stack)) return;
+    auto& root = method[id.stack];
+    if (root.has(id.next) || root[id.previous].has(id.value)) {
+        throw "Cannot clear an active call stack";
     }
-
-    delete stackListNode1;
-    delete stackListNode0;
-    delete stackFrame;
-    delete inputIndex;
-
-    method.erase("stack");
-    method.erase("value");
+    releaseStackNode(root);
+    method.erase(id.value);
 }
 
-void Object::initLocalVars(CellI& method)
+void Object::releaseStack(CellI* root)
 {
-    if (method.missing(w.id.localVars)) {
-        return;
+    // Only an interrupted activation can leave children attached to this root.
+    auto& id = root->w.id;
+    auto* node = root;
+    while (node->has(id.next)) node = &(*node)[id.next];
+    while (node != root) {
+        auto& caller = (*node)[id.previous];
+        releaseStackNode(*node);
+        node = &caller;
     }
+    releaseStackNode(*root);
+}
 
-    CellI& localVarsList   = method[w.id.localVars].membersList();
-    Object& localVarsIndex = *new Object(w, method[w.id.localVars].__type__(), "LocalVarsIndex");
-    CellI& stackFrame      = method[w.id.stack][w.id.value];
-    stackFrame.set(w.id.localVars, localVarsIndex);
-    for (CellI& localVarKV : localVarsList) {
-        auto& localVar      = localVarKV[w.id.value];
-        auto& key           = localVar[w.id.name];
-        Object& newLocalVar = *new Object(w, w.std.op.Var, fmt::format("var {}", key.label()));
-        newLocalVar.set(w.id.type, localVar[w.id.type]);
-        localVarsIndex.set(key, newLocalVar);
+void Object::releaseStackNode(CellI& node)
+{
+    auto& id = node.w.id;
+    auto& frame = node[id.value];
+    auto& previous = node[id.previous];
+    const bool root = !previous.has(id.value);
+
+    // In direct recursion the caller and callee are the same function.
+    frame[id.method].erase(id.stack);
+    if (!root) previous[id.value][id.method].set(id.stack, previous);
+    previous.erase(id.next);
+
+    if (frame.has(id.ops)) {
+        auto& states = static_cast<List&>(frame[id.ops]);
+        for (auto& saved : states) delete &saved;
+        states.clear();
+        delete &states;
+    }
+    if (frame.has(id.localVars)) {
+        auto& locals = frame[id.localVars];
+        for (auto& slot : locals.membersList()) {
+            auto& key = slot[id.key];
+            if (locals.has(key)) delete &locals[key];
+        }
+        delete &locals;
+    }
+    delete &frame[id.input];
+    delete &frame;
+    delete &node;
+    if (root) delete &previous;
+}
+
+void Object::initLocalVars(CellI& method, CellI& frame)
+{
+    auto& w = method.w;
+    if (method.missing(w.id.localVars)) return;
+
+    auto& vars = method[w.id.localVars];
+    auto& locals = *new Object(w, vars.__type__(), "LocalVarsIndex");
+    frame.set(w.id.localVars, locals);
+    for (auto& slot : vars.membersList()) {
+        auto& key = slot[w.id.key];
+        auto var = std::make_unique<Object>(w, w.std.op.Var, fmt::format("var {}", key.label()));
+        var->set(w.id.type, slot[w.id.value][w.id.type]);
+        locals.set(key, *var);
+        var.release();
     }
 }
 

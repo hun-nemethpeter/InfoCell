@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <initializer_list>
 #include <cstdint>
 #include <iostream>
 #include <list>
@@ -143,8 +144,12 @@ protected:
 
     bool hasMethod(CellI& key);
     CellI& getMethod(CellI& key);
-    void createStack(CellI& method);
-    void initLocalVars(CellI& method);
+    CellI& invokeMethod(CellI& key, std::initializer_list<Param> args);
+    friend class OpActivator;
+    static CellI& createStack(CellI& method, CellI* caller = nullptr);
+    static void releaseStack(CellI* root);
+    static void releaseStackNode(CellI& node);
+    static void initLocalVars(CellI& method, CellI& frame);
     CellI& getFnValue(CellI& fn);
 
     void setSelf(CellI& fn);

@@ -332,6 +332,12 @@ std::ostream& operator<<(std::ostream& os, const ToolFinder::DescriptionKind& de
     case ToolFinder::DescriptionKind::selfBuilder:
         os << "selfBuilder";
         break;
+    case ToolFinder::DescriptionKind::solver:
+        os << "solver";
+        break;
+    case ToolFinder::DescriptionKind::knowledge:
+        os << "knowledge";
+        break;
     }
 
     return os;
@@ -1150,6 +1156,9 @@ std::ostream& operator<<(std::ostream& os, const ToolFinder::SolverStateNode::Su
         break;
     case Kind::checkKeyValue:
         os << "checkKeyValue";
+        break;
+    case Kind::checkAndCaptureValue:
+        os << "checkAndCaptureValue";
         break;
     };
 
