@@ -1,5 +1,5 @@
 #pragma once
-#include <stack>
+#include <deque>
 #include <memory>
 
 #include "Ast.h"
@@ -9,7 +9,7 @@ namespace infocell {
 namespace cells {
 class World;
 
-class ToolFinder
+class ToolFinder : public Object
 {
     struct StackNode
     {
@@ -18,25 +18,14 @@ class ToolFinder
         CellI* paramItemPtr;
     };
 
-    struct BuilderChainNode
+    // Own the generated keys and terminal records. The trie itself uses the
+    // standard rootNode, children, parent and data edges.
+    class ToolIndex final : public TrieMap
     {
-        CellI* m_transformerBuilder = nullptr;
-        CellI* m_mutatingBuilders   = nullptr;
-    };
-
-    struct Node
-    {
-        ~Node();
-
-        std::string printAsGrapviz(World& w);
-
-        bool m_isLeaf    = false;
-        List* m_builders = nullptr;
-        CellI* m_effect  = nullptr;
-        CellI* m_tool    = nullptr;
-        Node* m_parent   = nullptr;
-        std::list<BuilderChainNode> m_solver;
-        std::map<CellI*, Node*> m_children;
+    public:
+        ToolIndex(World& w, const std::string& label);
+        ~ToolIndex() override;
+        CellI& store(std::unique_ptr<List> key, CellI& effect);
     };
 
 public:
@@ -71,7 +60,8 @@ public:
     };
 
 public:
-    ToolFinder(World& w);
+    explicit ToolFinder(World& w);
+    ~ToolFinder() override;
 
     void mergeTo(ToolFinder& target);
     List& serializeEffect(CellI& effect);
@@ -95,12 +85,11 @@ public:
     struct SolverStateNode;
     struct SolverState
     {
-        SolverState(Node* rootNode, ToolFinder& toolFinder, CellI& description);
+        SolverState(CellI* rootNode, ToolFinder& toolFinder, CellI& description);
 
         void run();
         SolverStateNode& startSolverNode();
         void addNextState(SolverStateNode& solverStateNode);
-        std::list<std::list<ToolFinder::BuilderChainNode>*>& results();
         void printAsDot();
 
         std::function<void(std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr)> m_processFn;
@@ -112,7 +101,6 @@ public:
         CellI& m_description;
         std::unique_ptr<SolverStateNode> m_startSolverNode;
         std::deque<SolverStateNode*> m_nextStates;
-        std::list<std::list<ToolFinder::BuilderChainNode>*> m_results;
     };
 
     struct SolverPointer
@@ -162,7 +150,7 @@ public:
                 checkAndCaptureValue
             };
 
-            bool evaluate(ToolFinder& toolFinder, Node*& node);
+            bool evaluate(ToolFinder& toolFinder, CellI*& node);
             std::string printKey1();
             std::string printKey2();
 
@@ -171,11 +159,11 @@ public:
             CellI* m_key2 = nullptr;
         };
 
-        SolverStateNode(SolverState& state, SolverPointer solverPointer, Node* nodePtr);
-        SolverStateNode(SolverState& state, SolverPointer solverPointer, Node* nodePtr, SolverStateNode& parent);
+        SolverStateNode(SolverState& state, SolverPointer solverPointer, CellI* nodePtr);
+        SolverStateNode(SolverState& state, SolverPointer solverPointer, CellI* nodePtr, SolverStateNode& parent);
 
-        bool checkConstValue(Node*& node, CellI& value);
-        bool checkConstKeyValue(Node*& node, CellI& key, CellI& value);
+        bool checkConstValue(CellI*& node, CellI& value);
+        bool checkConstKeyValue(CellI*& node, CellI& key, CellI& value);
         void checkKey(CellI& key);
         void checkAndCaptureValue(CellI& key, CellI& value);
         void checkKeyValue(CellI& key, CellI& value);
@@ -196,7 +184,7 @@ public:
 
         SolverState& m_state;
         InputCommand m_inputCommand = InputCommand::and_;
-        Node* m_nodePtr             = nullptr;
+        CellI* m_nodePtr            = nullptr;
         SolverStateNode* m_parent   = nullptr;
         std::vector<SubCommand> m_subCommands;
         std::vector<std::unique_ptr<SolverStateNode>> m_children;
@@ -239,41 +227,39 @@ protected:
         CellI& m_recombinedTool;
     };
 
-    std::list<RecombineResult> recombine(Node* rootNode, CellI& description);
+    std::list<RecombineResult> recombine(ToolIndex& permutations, CellI& description);
     void exploreSlotManipulationFor(CellI& description);
-    void addSolver(CellI& description, std::list<BuilderChainNode>& solver);
-    std::list<std::list<ToolFinder::BuilderChainNode>*> getSolvers(CellI& description);
-    void addPermutation(Node* rootNode, CellI& description);
-    bool hasPermutation(Node* rootNode, CellI& description);
-    List& add(CellI& tool, CellI& description, Node* rootNode);
+    void addSolver(CellI& description, std::initializer_list<CellI*> steps);
+    std::vector<CellI*> getSolvers(CellI& description);
+    bool rememberPermutation(ToolIndex& permutations, CellI& description);
+    List& add(CellI& tool, CellI& description, ToolIndex& index);
     bool isConstantFoldingPossible(CellI& description);
     CellI& doConstantFolding(CellI& description);
     Map& generateAlternativeParameterMapping(CellI& selfBuilder);
     bool checkUnknownsInTool(CellI& effect);
     std::unique_ptr<List> findBuildersForDescription(CellI& description, DescriptionKind descriptionKind);
     virtual void buildTool(const BuildToolInfo& buildToolInfo);
-    void serializeKeyWithConstValue(List& result, CellI& key, CellI& value);
+    std::unique_ptr<List> descriptionKey(CellI& description, Map* memberIds = nullptr);
     void serializeKeyWithParamValue(List& result, CellI& key, CellI& value, ParamValueKind& paramValueKind);
-    void addValue(Node*& node, CellI& value);
-    void addKeyWithConstValue(Node*& node, CellI& key, CellI& value);
-    void addKeyWithParamValue(Node*& node, CellI& key, CellI& value, ParamValueKind& paramValueKind);
-    void addKeyWithParamValue(Node*& node, CellI& key, List& values);
-    bool checkConstValue(Node*& node, CellI& value);
-    bool checkConstKeyValue(Node*& node, CellI& key, CellI& value);
+    void addKeyWithConstValue(List& path, CellI& key, CellI& value);
+    void addKeyWithParamValue(List& path, CellI& key, CellI& value, ParamValueKind& paramValueKind);
+    void addKeyWithParamValue(List& path, CellI& key, List& values);
+    bool checkLiteral(CellI*& node, CellI& value);
+    bool checkConstValue(CellI*& node, CellI& value);
+    bool checkConstKeyValue(CellI*& node, CellI& key, CellI& value);
     virtual List& createBuilder(CellI& tool, Map& memberIds, bool hasReturnInEffect);
     void createConversionToolFromBlueprint(CellI& from, CellI& to, ConversionToolBlueprint& blueprint, List& results);
     void findConversionToolsByType(CellI& from, CellI& to, List& results);
     void findConversionToolsByContainer(CellI& from, CellI& to, List& results);
     std::string printTool(CellI& tool);
-    Node* getRootNodeForDescriptionKind(DescriptionKind descriptionKind);
+    ToolIndex& indexFor(DescriptionKind descriptionKind);
 
-    World& w;
     ID& id;
     Std& std;
-    std::unique_ptr<Node> m_consequenceRootNode;
-    std::unique_ptr<Node> m_selfBuilderRootNode;
-    std::unique_ptr<Node> m_solverRootNode;
-    std::unique_ptr<Node> m_knowledgeRootNode;
+    ToolIndex m_consequences;
+    ToolIndex m_selfBuilders;
+    ToolIndex m_solvers;
+    ToolIndex m_knowledge;
     List m_tools;
     std::multimap<ConversionToolKey, ConversionToolBlueprint> m_conversionTools;
 };

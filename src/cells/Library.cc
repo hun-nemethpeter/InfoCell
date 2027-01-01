@@ -12,9 +12,10 @@ Library::Library(World& w, Ast::Scope& scope, const std::string& name) :
 
 Library::Library(World& w, const std::string& name) :
     Object(w, w.std.Library, "library"),
-    m_toolFinder(*new ToolFinder(w))
+    m_toolFinder(w)
 {
     set(w.id.name, w.name(name));
+    set(w.id.toolFinder, m_toolFinder);
     set(w.id.functions, *new TrieMap(w, w.std.Cell, w.std.op.Function, "Functions"));
     set(w.id.structs, *new TrieMap(w, w.std.Cell, w.std.Struct, "Structs"));
     set(w.id.variables, *new TrieMap(w, w.std.Cell, w.std.op.Var, "Variables"));

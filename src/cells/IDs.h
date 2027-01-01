@@ -44,6 +44,7 @@ public:
     String& blue;
     String& break_;
     String& builder;
+    String& builders;
     String& cases;
     String& cell;
     String& children;
@@ -86,6 +87,7 @@ public:
     String& isConstructor;
     String& key;
     String& keyType;
+    String& knowledge;
     String& last;
     String& lastOp;
     String& lhs;
@@ -141,6 +143,8 @@ public:
     String& sign;
     String& size;
     String& slotKeyList;
+    String& solver;
+    String& solvers;
     String& stack;
     String& state;
     String& statement;
@@ -152,6 +156,9 @@ public:
     String& templateId;
     String& templateParams;
     String& then;
+    String& tool;
+    String& toolFinder;
+    String& tools;
     String& throw_;
     String& traitImpls;
     String& transformedKey;

@@ -455,12 +455,12 @@ CellI& Object::invokeMethod(CellI& key, std::initializer_list<Param> args)
 }
 
 namespace {
-// An untyped input index owns its dynamic schema, but borrows the arguments.
-// Index objects elsewhere may share their type, so limit this ownership to frames.
-class FrameInputs final : public Index
+// Frame inputs and trie children own their dynamic schemas and borrow the
+// indexed cells. Other Index instances may share their type.
+class OwnedIndex final : public Index
 {
 public:
-    explicit FrameInputs(World& w) : Index(w, "StackFrame.InputIndex") {}
+    explicit OwnedIndex(World& w, const std::string& label = "") : Index(w, label) {}
 
     void erase(CellI& key) override
     {
@@ -470,7 +470,7 @@ public:
         delete &descriptor;
     }
 
-    ~FrameInputs() override
+    ~OwnedIndex() override
     {
         while (!m_members.empty()) erase(*m_members.begin()->first);
         delete &m_type->m_members;
@@ -500,7 +500,7 @@ CellI& Object::createStack(CellI& method, CellI* caller)
     if (method.has(id.parametersType)) {
         input = std::make_unique<Object>(w, method[id.parametersType], caller ? "" : "StackFrame1.InputIndex");
     } else {
-        input = std::make_unique<FrameInputs>(w);
+        input = std::make_unique<OwnedIndex>(w, "StackFrame.InputIndex");
     }
     frame->set(id.method, method);
     frame->set(id.input, *input);
@@ -1225,7 +1225,7 @@ int Map::size()
 // ============================================================================
 TrieMap::TrieMap(World& w, CellI& keyType, CellI& valueType, const std::string& label) :
     CellI(w, label),
-    m_list(w, valueType),
+    m_list(w, w.std.KVPair),
     m_rootNode(w, w.std.TrieMapNode, "TrieNode_Root"),
     m_keyType(keyType),
     m_valueType(valueType)
@@ -1421,7 +1421,7 @@ void TrieMap::addWithDataKey(CellI& key, CellI& value)
         CellI& keyNode = key[memberKV[w.id.key]];
         CellI* child = nullptr;
         if (currentNode->missing(w.id.children)) {
-            currentNode->set(w.id.children, *new Index(w));
+            currentNode->set(w.id.children, *new OwnedIndex(w));
         }
         Index& childrenIndex = static_cast<Index&>(currentNode->get(w.id.children));
         if (childrenIndex.has(keyNode)) {
@@ -1447,7 +1447,7 @@ void TrieMap::add(CellI& key, CellI& value)
     for (CellI& keyNode : key) {
         CellI* child = nullptr;
         if (currentNode->missing(w.id.children)) {
-            currentNode->set(w.id.children, *new Index(w));
+            currentNode->set(w.id.children, *new OwnedIndex(w));
         }
         Index& childrenIndex = static_cast<Index&>(currentNode->get(w.id.children));
         if (childrenIndex.has(keyNode)) {
@@ -1523,9 +1523,33 @@ void TrieMap::remove(CellI& key)
 
 void TrieMap::clear()
 {
-    for (CellI& kv : m_list) {
-        remove(kv[w.id.key]);
+    // Walk the owned nodes once, including shared prefixes and the empty key.
+    // The keys and values in the pairs belong to the caller.
+    std::vector<CellI*> pending { &m_rootNode };
+    while (!pending.empty()) {
+        auto* node = pending.back();
+        pending.pop_back();
+        if (node->has(w.id.children)) {
+            auto& children = (*node)[w.id.children];
+            for (auto& member : children.membersList()) {
+                auto& key = member[w.id.key];
+                if (children.has(key)) {
+                    pending.push_back(&children[key]);
+                }
+            }
+            node->erase(w.id.children);
+            delete &children;
+        }
+        if (node != &m_rootNode) {
+            delete node;
+        }
     }
+    m_rootNode.erase(w.id.data);
+    for (auto& pair : m_list) {
+        delete &pair;
+    }
+    m_list.clear();
+    m_size = 0;
 }
 
 bool TrieMap::empty() const

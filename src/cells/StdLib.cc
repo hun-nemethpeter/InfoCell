@@ -697,6 +697,8 @@ Std::Std(World& w) :
     String(w, w.std.Struct, "String"),
     Struct(w, w.std.Struct, "Struct"),
     StructReference(w, w.std.Struct, "StructReference"),
+    ToolEntry(w, w.std.Struct, "ToolEntry"),
+    ToolFinder(w, w.std.Struct, "ToolFinder"),
     TrieMap(w, w.std.Struct, "TrieMap"),
     TrieMapNode(w, w.std.Struct, "TrieMapNode"),
     op(w),
@@ -2761,11 +2763,27 @@ StdLibAst::StdLibAst(World& w, Ast::Scope& scope) :
 
     createKVPair();
 
+    stdScope.add<Struct>("ToolEntry")
+        .members(
+            member("tool", "Cell"),
+            member("effect", "Cell"),
+            member("builders", tt_("List", "valueType", "Cell")),
+            member("solver", tt_("List", "valueType", "Cell")));
+
+    stdScope.add<Struct>("ToolFinder")
+        .members(
+            member("tools", tt_("List", "valueType", "Cell")),
+            member("consequences", tt_("TrieMap", "keyType", "Cell", "valueType", "ToolEntry")),
+            member("selfBuilders", tt_("TrieMap", "keyType", "Cell", "valueType", "ToolEntry")),
+            member("solvers", tt_("TrieMap", "keyType", "Cell", "valueType", "ToolEntry")),
+            member("knowledge", tt_("TrieMap", "keyType", "Cell", "valueType", "ToolEntry")));
+
     stdScope.add<Struct>("Library")
         .members(
             member("name", "std::String"),
             member("scope", "ast::Scope"),
             member("resolvedScope", "ast::Scope"),
+            member("toolFinder", "ToolFinder"),
             member("functions", tt_("TrieMap", "keyType", "Cell", "valueType", "op::Function")),
             member("structs", tt_("TrieMap", "keyType", "Cell", "valueType", "Struct")),
             member("variables", tt_("TrieMap", "keyType", "Cell", "valueType", "op::Var")));
@@ -3110,6 +3128,8 @@ StdLib::StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler) :
     compiler.registerBuiltInStruct("std::String", std.String);
     compiler.registerBuiltInStruct("std::Struct", std.Struct);
     compiler.registerBuiltInStruct("std::StructReference", std.StructReference);
+    compiler.registerBuiltInStruct("std::ToolEntry", std.ToolEntry);
+    compiler.registerBuiltInStruct("std::ToolFinder", std.ToolFinder);
     compiler.registerBuiltInStruct("std::TrieMap", std.TrieMap);
     compiler.registerBuiltInStruct("std::TrieMapNode", std.TrieMapNode);
 }

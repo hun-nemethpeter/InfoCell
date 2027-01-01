@@ -39,12 +39,69 @@ struct fmt::formatter<infocell::cells::ToolFinder::SolverStateNode::SubCommand::
 namespace infocell {
 namespace cells {
 
-std::string ToolFinder::Node::printAsGrapviz(World& w)
+namespace {
+// Lists in the index own their links, but borrow the cells on the path.
+class IndexList final : public List
+{
+public:
+    explicit IndexList(World& w) : List(w, w.std.Cell) {}
+    ~IndexList() override { clear(); }
+};
+
+template <typename F>
+void forEachChild(CellI& node, F visit)
+{
+    auto& id = node.w.id;
+    if (node.missing(id.children)) {
+        return;
+    }
+    auto& children = node[id.children];
+    for (auto& member : children.membersList()) {
+        auto& key = member[id.key];
+        if (children.has(key)) {
+            visit(key, children[key]);
+        }
+    }
+}
+
+// __type__ is reserved by Index. In a literal position escape it as op type
+// and escape the op marker itself as op op.
+void appendLiteral(List& path, CellI& value)
+{
+    auto& id = path.w.id;
+    if (&value == &id.__type__ || &value == &id.op) {
+        path.add(id.op);
+    }
+    path.add(&value == &id.__type__ ? id.type : value);
+}
+
+template <typename F>
+void forEachLiteral(CellI& node, F visit)
+{
+    auto& id = node.w.id;
+    forEachChild(node, [&](CellI& key, CellI& child) {
+        if (&key != &id.op) {
+            visit(key);
+            return;
+        }
+        forEachChild(child, [&](CellI& escaped, CellI&) {
+            if (&escaped == &id.op || &escaped == &id.type) {
+                visit(&escaped == &id.op ? id.op : id.__type__);
+            }
+        });
+    });
+}
+
+CellI* terminalEntry(CellI& node)
+{
+    auto& id = node.w.id;
+    return node.has(id.data) ? &node[id.data][id.value][id.value] : nullptr;
+}
+} // namespace
+
+std::string ToolFinder::printConsequenceNodesAsGrapviz()
 {
     std::stringstream ss;
-    std::deque<std::string> path;
-    Node* startNode = this;
-
     ss <<
         R"(
 digraph structs {
@@ -55,32 +112,12 @@ digraph structs {
 
 )";
 
-    struct Edge
-    {
-        Node* from;
-        Node* to;
-    };
-    std::deque<Edge> edges;
-    std::set<Node*> nodes;
-    std::map<Node*, CellI*> nodeToCell;
-    edges.push_back({ nullptr, startNode });
-    nodeToCell[startNode] = &w.id.first;
-
-    while (!edges.empty()) {
-        Edge edge = edges.front();
-        edges.pop_front();
-        if (edge.from) {
-            nodes.insert(edge.from);
-        }
-        nodes.insert(edge.to);
-        for (auto& child : edge.to->m_children) {
-            nodeToCell[child.second] = child.first;
-            edges.push_back({ edge.to, child.second });
-        }
-    }
-
-    for (Node* nodePtr : nodes) {
-        Node& node = *nodePtr;
+    std::deque<std::pair<CellI*, CellI*>> pending;
+    pending.emplace_back(&m_consequences[id.rootNode], &id.first);
+    while (!pending.empty()) {
+        auto [node, key] = pending.front();
+        pending.pop_front();
+        const bool terminal = node->has(id.data);
         ss << fmt::format(
             R"("node{}" [label=<
               <TABLE BORDER="0" CELLBORDER="0">
@@ -91,27 +128,17 @@ digraph structs {
                       <TD COLSPAN="5" bgcolor="{}">{}</TD>
                   </TR>
 )",
-            fmt::ptr(nodePtr), nodeToCell[nodePtr]->label(), node.m_isLeaf ? "#a7c957" : "wheat", node.m_isLeaf ? "value" : "empty");
+            fmt::ptr(node), key->label(), terminal ? "#a7c957" : "wheat", terminal ? "value" : "empty");
         ss << fmt::format(
             R"(
               </TABLE>
          >];
 )");
+        forEachChild(*node, [&](CellI& token, CellI& child) {
+            ss << fmt::format("\"node{}\" -> \"node{}\"\n", fmt::ptr(node), fmt::ptr(&child));
+            pending.emplace_back(&child, &token);
+        });
     }
-
-    edges.push_back({ nullptr, startNode });
-    while (!edges.empty()) {
-        Edge edge = edges.front();
-        edges.pop_front();
-        nodes.insert(edge.from);
-        nodes.insert(edge.to);
-
-        ss << fmt::format("\"node{}\" -> \"node{}\"\n", fmt::ptr(edge.from), fmt::ptr(edge.to));
-        for (auto& child : edge.to->m_children) {
-            edges.push_back({ edge.to, child.second });
-        }
-    }
-
     ss << "}";
 
     TRACE(toolFinderGraphviz, "{}", ss.str());
@@ -147,24 +174,62 @@ std::string ToolFinder::printTool(CellI& tool)
 }
 
 // ============================================================================
-ToolFinder::Node::~Node()
+ToolFinder::ToolIndex::ToolIndex(World& w, const std::string& label) :
+    TrieMap(w, w.std.Cell, w.std.ToolEntry, label)
 {
-    for (auto& pair : m_children) {
-        delete pair.second;
+}
+
+ToolFinder::ToolIndex::~ToolIndex()
+{
+    for (auto& pair : *this) {
+        auto& entry = pair[w.id.value];
+        if (entry.has(w.id.builders)) {
+            delete &entry[w.id.builders];
+        }
+        if (entry.has(w.id.solver)) {
+            delete &entry[w.id.solver];
+        }
+        delete &entry;
+        delete &pair[w.id.key];
     }
+    clear();
+}
+
+CellI& ToolFinder::ToolIndex::store(std::unique_ptr<List> key, CellI& effect)
+{
+    if (hasKey(*key)) {
+        auto& entry = getValue(*key);
+        entry.set(w.id.effect, effect);
+        return entry;
+    }
+    auto entry = std::make_unique<Object>(w, w.std.ToolEntry);
+    entry->set(w.id.effect, effect);
+    TrieMap::add(*key, *entry);
+    key.release();
+    return *entry.release();
 }
 
 // ============================================================================
 ToolFinder::ToolFinder(World& w) :
-    w(w),
+    Object(w, w.std.ToolFinder, "ToolFinder"),
     id(w.id),
     std(w.std),
-    m_tools(w, std.String)
+    m_consequences(w, "consequences"),
+    m_selfBuilders(w, "selfBuilders"),
+    m_solvers(w, "solvers"),
+    m_knowledge(w, "knowledge"),
+    m_tools(w, std.Cell)
 {
-    m_consequenceRootNode = std::make_unique<Node>();
-    m_selfBuilderRootNode = std::make_unique<Node>();
-    m_solverRootNode      = std::make_unique<Node>();
-    m_knowledgeRootNode   = std::make_unique<Node>();
+    set(id.tools, m_tools);
+    set(id.consequences, m_consequences);
+    set(id.selfBuilders, m_selfBuilders);
+    set(id.solvers, m_solvers);
+    set(id.knowledge, m_knowledge);
+}
+
+ToolFinder::~ToolFinder()
+{
+    m_tools.clear();
 }
 
 // ============================================================================
@@ -176,7 +241,7 @@ void ToolFinder::mergeTo(ToolFinder& target)
 }
 
 // ============================================================================
-void ToolFinder::serializeKeyWithConstValue(List& result, CellI& key, CellI& value)
+void ToolFinder::addKeyWithConstValue(List& result, CellI& key, CellI& value)
 {
     if (&key == &id.__type__) {
         result.add(id.op);
@@ -184,27 +249,15 @@ void ToolFinder::serializeKeyWithConstValue(List& result, CellI& key, CellI& val
     } else {
         result.add(key);
     }
-    if (&value == &id.op) {
-        result.add(id.op);
-    }
-    result.add(value);
+    appendLiteral(result, value);
 }
-
 
 // ============================================================================
 void ToolFinder::serializeKeyWithParamValue(List& result, CellI& key, CellI& value, ParamValueKind& paramValueKind)
 {
     result.add(key);
-    if (&value == &id.op) {
-        result.add(id.op);
-    }
     if (&value.__type__() == &std.op.ConstVar) {
-        result.add(value[id.value]);
-        if (&value[id.value] == &id.op) {
-            // handling the _(op) case, where op is a constant
-            // it will be op op, so the escaping character here is op
-            result.add(value[id.value]);
-        }
+        appendLiteral(result, value[id.value]);
         paramValueKind = ParamValueKind::ConstVar;
     } else if (&value.__type__() == &std.op.UnknownVar) {
         result.add(value[id.value]);
@@ -270,9 +323,9 @@ List& ToolFinder::serializeEffect(CellI& effect)
 
         if (&memberRelation == &std.op.Member.Relation.external) {
             if (&memberRole == &std.op.Member.Role.constValue) {
-                serializeKeyWithConstValue(ret, memberName, memberValue);
+                addKeyWithConstValue(ret, memberName, memberValue);
             } else if (&memberRole == &std.op.Member.Role.constVarValue) {
-                serializeKeyWithConstValue(ret, memberName, memberValue[id.value]);
+                addKeyWithConstValue(ret, memberName, memberValue[id.value]);
             } else if (&memberRole == &std.op.Member.Role.input) {
                 ParamValueKind paramValueKind = ParamValueKind::NonParamValue;
                 serializeKeyWithParamValue(ret, memberName, memberValue, paramValueKind);
@@ -289,19 +342,7 @@ List& ToolFinder::serializeEffect(CellI& effect)
             solverNode.push();
         }
         if (&currentCell.__type__() == &std.ast.For && &memberName == &id.container && currentCell.has(id.values)) {
-            ret.add(id.variable, id.op, id.value);
-            bool first = true;
-            for (auto& item : currentCell[id.values]) {
-                auto& value = forDefaultValue(item);
-                if (!first) {
-                    ret.add(id.op, id.next);
-                }
-                first = false;
-                if (&value == &id.op) {
-                    ret.add(id.op);
-                }
-                ret.add(value);
-            }
+            addKeyWithParamValue(ret, id.variable, static_cast<List&>(currentCell[id.values]));
         }
     };
     solverState.m_filterFn = [this](CellI& cell, CellI& member) -> bool {
@@ -406,13 +447,16 @@ void ToolFinder::add(CellI& tool)
     }
     if (description.has(id.selfBuilders)) {
         bool firstBuilder = true;
+        // A shared tool can outlive this finder. Keep its builder list on the tool.
         List& mappingList = *new List(w, std.Cell);
+        List& toolBuilders = *new List(w, std.Cell);
         Object& selfBuilders = *new Object(w, std.op.SelfBuilders, "SelfBuilders");
         tool.set(id.selfBuilders, selfBuilders);
+        selfBuilders.set(id.builder, toolBuilders);
 
         for (CellI& selfBuilder : description[id.selfBuilders]) {
             List& builders = add(tool, selfBuilder, DescriptionKind::selfBuilder);
-            selfBuilders.set(id.builder, builders);
+            toolBuilders.add(builders[id.last][id.value]);
 
             if (firstBuilder) {
                 firstBuilder = false;
@@ -429,70 +473,19 @@ void ToolFinder::add(CellI& tool)
 // ============================================================================
 void ToolFinder::addPrompt(CellI& prompt)
 {
-    Node* currentNode = getRootNodeForDescriptionKind(DescriptionKind::knowledge);
     if (&prompt.__type__() == &std.ast.For && prompt.has(id.values)) {
         CellI& container = prompt[id.container];
         if (&container.__type__() != &std.op.ConstVar) {
             panic("For defaults require a constant container");
         }
-        addKeyWithConstValue(currentNode, id.__type__, std.ast.For);
-        addKeyWithConstValue(currentNode, id.container, container[id.value]);
-        Node* rootNode = getRootNodeForDescriptionKind(DescriptionKind::knowledge);
-        addKeyWithParamValue(currentNode, id.variable, static_cast<List&>(prompt[id.values]));
-        currentNode->m_isLeaf = true;
+        auto path = std::make_unique<IndexList>(w);
+        addKeyWithConstValue(*path, id.__type__, std.ast.For);
+        addKeyWithConstValue(*path, id.container, container[id.value]);
+        addKeyWithParamValue(*path, id.variable, static_cast<List&>(prompt[id.values]));
+        m_knowledge.store(std::move(path), prompt);
         return;
     }
-    SolverState solverState(currentNode, *this, prompt);
-
-    solverState.m_processFn = [this](std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
-        SolverPointer pointer = solverNodePtr->pointer();
-        auto& solverNode      = *solverNodePtr;
-        CellI* currentCellPtr = pointer.m_cellPtr;
-        CellI& currentCell    = *currentCellPtr;
-        CellI& memberKV       = (*pointer.m_memberNodePtr)[id.value];
-        CellI& member         = memberKV[id.value];
-        CellI& memberName     = member[id.name];
-        CellI& memberRelation = member[id.relation];
-        CellI& memberRole     = member[id.role];
-        CellI& memberValue    = currentCell[memberName];
-
-        if (&memberRelation == &std.op.Member.Relation.external) {
-            if (&memberRole == &std.op.Member.Role.constValue) {
-                addKeyWithConstValue(solverNode.m_nodePtr, memberName, memberValue);
-            } else if (&memberRole == &std.op.Member.Role.constVarValue) {
-                addKeyWithConstValue(solverNode.m_nodePtr, memberName, memberValue[id.value]);
-            } else if (&memberRole == &std.op.Member.Role.input) {
-                ParamValueKind paramValueKind = ParamValueKind::NonParamValue;
-                addKeyWithParamValue(solverNode.m_nodePtr, memberName, memberValue, paramValueKind);
-                if (paramValueKind == ParamValueKind::Call) {
-                    solverNode.push();
-                }
-            } else {
-                panic("Unprocessed member!");
-            }
-        } else {
-            addValue(solverNode.m_nodePtr, memberName);
-            addKeyWithConstValue(solverNode.m_nodePtr, id.op, id.push);
-            solverNode.push();
-        }
-    };
-    solverState.m_filterFn = [this](CellI& cell, CellI& member) -> bool {
-        if (cell.missing(member[id.name])) {
-            return false;
-        }
-        CellI& memberRole = member[id.role];
-        return &memberRole == &std.op.Member.Role.constValue || &memberRole == &std.op.Member.Role.constVarValue || &memberRole == &std.op.Member.Role.input;
-    };
-    solverState.m_popFn = [this](SolverStateNode& solverNode) {
-        addValue(solverNode.m_nodePtr, id.op);
-        addValue(solverNode.m_nodePtr, id.pop);
-    };
-    solverState.m_resultFn = [&currentNode](SolverStateNode& solverNode) {
-        currentNode = solverNode.m_nodePtr;
-        currentNode->m_isLeaf = 1;
-    };
-
-    solverState.run();
+    m_knowledge.store(descriptionKey(prompt), prompt);
 }
 
 // ============================================================================
@@ -522,117 +515,57 @@ Map& ToolFinder::generateAlternativeParameterMapping(CellI& selfBuilder)
 }
 
 // ============================================================================
-void ToolFinder::addValue(Node*& node, CellI& value)
+void ToolFinder::addKeyWithParamValue(List& path, CellI& key, CellI& value, ParamValueKind& paramValueKind)
 {
-    Node*& childNode = node->m_children[&value];
-    if (childNode == nullptr) {
-        childNode           = new Node();
-        childNode->m_parent = node;
-    }
-    node = childNode;
-}
-
-// ============================================================================
-void ToolFinder::addKeyWithConstValue(Node*& node, CellI& key, CellI& value)
-{
-    TRACE(toolFinderExplore, "addKeyWithConstValue {}: {}", key.label(), value.label());
-    if (&key == &id.__type__) {
-        addValue(node, id.op);
-        addValue(node, id.type);
-    } else {
-        addValue(node, key);
-    }
-    if (&value == &id.op) {
-        addValue(node, id.op);
-    }
-    addValue(node, value);
-}
-
-// ============================================================================
-void ToolFinder::addKeyWithParamValue(Node*& node, CellI& key, CellI& value, ParamValueKind& paramValueKind)
-{
-    addValue(node, key);
-    if (&value == &id.op) {
-        addValue(node, id.op);
-    }
-    if (&value.__type__() == &std.op.ConstVar) {
-        addValue(node, id.op);
-        addValue(node, id.value);
-        addValue(node, value[id.value]);
-        if (&value[id.value] == &id.op) {
-            // handling the _(op) case, where op is a constant
-            // it will be op op, so the escaping character here is op
-            addValue(node, value[id.value]);
-        }
+    auto& type = value.__type__();
+    path.add(key, id.op);
+    if (&type == &std.op.ConstVar) {
+        path.add(id.value);
+        appendLiteral(path, value[id.value]);
         paramValueKind = ParamValueKind::ConstVar;
-    } else if (&value.__type__() == &std.op.UnknownVar) {
-        addValue(node, id.op);
-        addValue(node, id.variable);
+    } else if (&type == &std.op.UnknownVar) {
+        path.add(id.variable);
         paramValueKind = ParamValueKind::UnknownVar;
-    } else if (&value.__type__() == &std.ast.Self) {
+    } else if (&type == &std.ast.Self || &type == &std.ast.Return || &type == &std.ast.Parameter || &type == &std.ast.Member) {
         if (value.has(id.value) && value[id.value].has(id.value)) {
-            addValue(node, id.op);
-            addValue(node, id.value);
-            addValue(node, value[id.value][id.value]);
+            path.add(id.value);
+            appendLiteral(path, value[id.value][id.value]);
         } else {
-            addValue(node, id.op);
-            addValue(node, id.variable);
+            path.add(id.variable);
         }
-        paramValueKind = ParamValueKind::Self;
-    } else if (&value.__type__() == &std.ast.Return) {
-        if (value.has(id.value) && value[id.value].has(id.value)) {
-            addValue(node, id.op);
-            addValue(node, id.value);
-            addValue(node, value[id.value][id.value]);
+        if (&type == &std.ast.Self) {
+            paramValueKind = ParamValueKind::Self;
+        } else if (&type == &std.ast.Return) {
+            paramValueKind = ParamValueKind::Return;
         } else {
-            addValue(node, id.op);
-            addValue(node, id.variable);
+            paramValueKind = ParamValueKind::Parameter;
         }
-        paramValueKind = ParamValueKind::Return;
-    } else if (&value.__type__() == &std.ast.Parameter || &value.__type__() == &std.ast.Member) {
-        if (value.has(id.value) && value[id.value].has(id.value)) {
-            addValue(node, id.op);
-            addValue(node, id.value);
-            addValue(node, value[id.value][id.value]);
-        } else {
-            addValue(node, id.op);
-            addValue(node, id.variable);
-        }
-        paramValueKind = ParamValueKind::Parameter;
-    } else if (&value.__type__() == &std.op.Call || value.__type__().has(id.primitiveTool)) {
-        addValue(node, id.op);
-        addValue(node, id.push);
+    } else if (&type == &std.op.Call || type.has(id.primitiveTool)) {
+        path.add(id.push);
         paramValueKind = ParamValueKind::Call;
     } else {
-        panic("Unknow param type!");
+        panic("Unknown param type!");
     }
 }
 
 // ============================================================================
-void ToolFinder::addKeyWithParamValue(Node*& node, CellI& key, List& values)
+void ToolFinder::addKeyWithParamValue(List& path, CellI& key, List& values)
 {
-    addValue(node, key);
-    addValue(node, id.op);
-    addValue(node, id.value);
+    path.add(key, id.op, id.value);
     bool first = true;
     for (CellI& item : values) {
-        auto& value = forDefaultValue(item);
         if (!first) {
-            addValue(node, id.op);
-            addValue(node, id.next);
+            path.add(id.op, id.next);
         }
         first = false;
-        if (&value == &id.op) {
-            addValue(node, id.op);
-        }
-        addValue(node, value);
+        appendLiteral(path, forDefaultValue(item));
     }
 }
 
 // ============================================================================
 List& ToolFinder::add(CellI& tool, CellI& description, DescriptionKind descriptionKind)
 {
-    auto& builders = add(tool, description, getRootNodeForDescriptionKind(descriptionKind));
+    auto& builders = add(tool, description, indexFor(descriptionKind));
 
     if (IS_LOG_ENABLED) {
         CellI& astAsList = serializeEffect(description);
@@ -650,12 +583,10 @@ List& ToolFinder::add(CellI& tool, CellI& description, DescriptionKind descripti
 }
 
 // ============================================================================
-List& ToolFinder::add(CellI& tool, CellI& description, Node* rootNode)
+std::unique_ptr<List> ToolFinder::descriptionKey(CellI& description, Map* memberIds)
 {
-    Map memberIds(w, std.Cell, std.Cell);
-    bool hasReturnInEffect = false;
-    Node* currentNode      = rootNode;
-    auto saveCurrentPath   = [this, &memberIds](CellI& key, CellI& memberKey, SolverPointer& solverPointer) {
+    auto path = std::make_unique<IndexList>(w);
+    auto saveCurrentPath = [this, memberIds](CellI& memberKey, SolverPointer& solverPointer) {
         auto getSlotForKey = [this](CellI& key) -> CellI& {
             if (&key == &id.self) {
                 return w.ast.member(key);
@@ -663,20 +594,19 @@ List& ToolFinder::add(CellI& tool, CellI& description, Node* rootNode)
                 return w.ast.parameter(key);
             }
         };
-        if (!memberIds.hasKey(memberKey)) {
-            List& path = *new List(w, std.Cell, fmt::format("path for {}", memberKey.label()));
+        if (memberIds && !memberIds->hasKey(memberKey)) {
+            List& memberPath = *new List(w, std.Cell, fmt::format("path for {}", memberKey.label()));
             SolverPointer* solverPointerPtr = &solverPointer;
             while (solverPointerPtr) {
-                path.addFront(getSlotForKey((*solverPointerPtr->m_memberNodePtr)[id.value][id.key]));
+                memberPath.addFront(getSlotForKey((*solverPointerPtr->m_memberNodePtr)[id.value][id.key]));
                 solverPointerPtr = solverPointerPtr->m_parent;
             }
-            memberIds.add(memberKey, path);
+            memberIds->add(memberKey, memberPath);
         }
     };
 
-    SolverState solverState(rootNode, *this, description);
-
-    solverState.m_processFn = [this, &memberIds, &hasReturnInEffect, &saveCurrentPath](std::vector<std::function<void(SolverStateNode & solverNode, CellI & memberName, CellI & memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
+    SolverState solverState(nullptr, *this, description);
+    solverState.m_processFn = [this, &path, &saveCurrentPath](auto&, SolverStateNode* solverNodePtr) {
         SolverPointer pointer = solverNodePtr->pointer();
         auto& solverNode      = *solverNodePtr;
         CellI* currentCellPtr = pointer.m_cellPtr;
@@ -690,19 +620,18 @@ List& ToolFinder::add(CellI& tool, CellI& description, Node* rootNode)
 
         if (&memberRelation == &std.op.Member.Relation.external) {
             if (&memberRole == &std.op.Member.Role.constValue) {
-                addKeyWithConstValue(solverNode.m_nodePtr, memberName, memberValue);
+                addKeyWithConstValue(*path, memberName, memberValue);
             } else if (&memberRole == &std.op.Member.Role.constVarValue) {
-                addKeyWithConstValue(solverNode.m_nodePtr, memberName, memberValue[id.value]);
+                addKeyWithConstValue(*path, memberName, memberValue[id.value]);
             } else if (&memberRole == &std.op.Member.Role.input) {
                 ParamValueKind paramValueKind = ParamValueKind::NonParamValue;
-                addKeyWithParamValue(solverNode.m_nodePtr, memberName, memberValue, paramValueKind);
+                addKeyWithParamValue(*path, memberName, memberValue, paramValueKind);
                 if (paramValueKind == ParamValueKind::Return) {
-                    saveCurrentPath(memberName, id.return_, solverNode.m_solverPointer);
-                    hasReturnInEffect = true;
+                    saveCurrentPath(id.return_, solverNode.m_solverPointer);
                 } else if (paramValueKind == ParamValueKind::Self) {
-                    saveCurrentPath(memberName, id.self, solverNode.m_solverPointer);
+                    saveCurrentPath(id.self, solverNode.m_solverPointer);
                 } else if (paramValueKind == ParamValueKind::Parameter) {
-                    saveCurrentPath(memberName, memberValue[id.key], solverNode.m_solverPointer);
+                    saveCurrentPath(memberValue[id.key], solverNode.m_solverPointer);
                 } else if (paramValueKind == ParamValueKind::Call) {
                     solverNode.push();
                 }
@@ -710,8 +639,8 @@ List& ToolFinder::add(CellI& tool, CellI& description, Node* rootNode)
                 panic("Unprocessed member!");
             }
         } else {
-            addValue(solverNode.m_nodePtr, memberName);
-            addKeyWithConstValue(solverNode.m_nodePtr, id.op, id.push);
+            path->add(memberName);
+            addKeyWithConstValue(*path, id.op, id.push);
             solverNode.push();
         }
     };
@@ -722,27 +651,25 @@ List& ToolFinder::add(CellI& tool, CellI& description, Node* rootNode)
         CellI& memberRole = member[id.role];
         return &memberRole == &std.op.Member.Role.constValue || &memberRole == &std.op.Member.Role.constVarValue || &memberRole == &std.op.Member.Role.input;
     };
-    solverState.m_popFn = [this](SolverStateNode& solverNode) {
-        addValue(solverNode.m_nodePtr, id.op);
-        addValue(solverNode.m_nodePtr, id.pop);
+    solverState.m_popFn = [this, &path](SolverStateNode&) {
+        path->add(id.op, id.pop);
     };
-    solverState.m_resultFn = [&currentNode](SolverStateNode& solverNode) {
-        currentNode = solverNode.m_nodePtr;
-    };
-
+    solverState.m_resultFn = [](SolverStateNode&) {};
     solverState.run();
+    return path;
+}
 
-    currentNode->m_isLeaf = 1;
-    if (currentNode->m_builders == nullptr) {
-        currentNode->m_builders = new List(w, std.List, "builders");
+// ============================================================================
+List& ToolFinder::add(CellI& tool, CellI& description, ToolIndex& index)
+{
+    Map memberIds(w, std.Cell, std.Cell);
+    auto& entry = index.store(descriptionKey(description, &memberIds), description);
+    entry.set(id.tool, tool);
+    if (entry.missing(id.builders)) {
+        entry.set(id.builders, *new IndexList(w));
     }
-    List& builders = *currentNode->m_builders;
-    auto& builder  = createBuilder(tool, memberIds, hasReturnInEffect);
-    builders.add(builder);
-
-    currentNode->m_tool   = &tool;
-    currentNode->m_effect = &description;
-
+    auto& builders = static_cast<List&>(entry[id.builders]);
+    builders.add(createBuilder(tool, memberIds, memberIds.hasKey(id.return_)));
     return builders;
 }
 
@@ -827,8 +754,8 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
 {
     TRACE(toolFinderExplore, "findBuildersForDescription {}", description.label());
 
-    std::unique_ptr<List> ret = std::make_unique<List>(w, std.Cell);
-    SolverState solverState(getRootNodeForDescriptionKind(descriptionKind), *this, description);
+    auto ret = std::make_unique<IndexList>(w);
+    SolverState solverState(&indexFor(descriptionKind)[id.rootNode], *this, description);
 
     solverState.m_processFn = [this](std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
         SolverPointer pointer = solverNodePtr->pointer();
@@ -890,8 +817,8 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
         if (memberValue.has(id.value)) {
             auto& child2 = solverNode.addChild();
             child2.checkKey(memberName);
-            child2.checkKeyValue(id.op, id.value);
-            child2.checkKey(memberValue[id.value]);
+            child2.checkKey(id.op);
+            child2.checkKeyValue(id.value, memberValue[id.value]);
         }
     });
     // 2
@@ -907,24 +834,14 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
         // 2. there are explicit values in the search trie
         //    so we continue with every possible values
         if (memberValue.has(id.value)) {
-            Node& currentNode     = *solverNode.m_nodePtr;
-            auto memberNameFindIt = currentNode.m_children.find(&memberName);
-            if (memberNameFindIt != currentNode.m_children.end()) {
-                Node& memberNode      = *memberNameFindIt->second;
-                auto opFindIt = memberNode.m_children.find(&id.op);
-                if (opFindIt != memberNode.m_children.end()) {
-                    Node& opNode = *opFindIt->second;
-                    auto valueFindIt = opNode.m_children.find(&id.value);
-                    if (valueFindIt != opNode.m_children.end()) {
-                        Node& valueNode = *valueFindIt->second;
-                        for (auto& [key, nextNode] : valueNode.m_children) {
-                            auto& child = solverNode.addChild();
-                            child.checkKey(memberName);
-                            child.checkKeyValue(id.op, id.value);
-                            child.checkAndCaptureValue(*key, memberValue[id.value]);
-                        }
-                    }
-                }
+            auto* node = solverNode.m_nodePtr;
+            if (checkConstValue(node, memberName) && checkConstKeyValue(node, id.op, id.value)) {
+                forEachLiteral(*node, [&](CellI& key) {
+                    auto& child = solverNode.addChild();
+                    child.checkKey(memberName);
+                    child.checkKeyValue(id.op, id.value);
+                    child.checkAndCaptureValue(key, memberValue[id.value]);
+                });
             }
         }
     });
@@ -961,15 +878,15 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
         solverNode.checkKeyValue(id.op, id.pop);
     };
     solverState.m_resultFn = [this, &ret](SolverStateNode& solverNode) {
-        Node& node = *solverNode.m_nodePtr;
-        if (solverNode.m_forLoop) {
-            std::cout << "";
+        auto* entry = terminalEntry(*solverNode.m_nodePtr);
+        if (!entry) {
+            return;
         }
 
         if (solverNode.m_forLoop && !solverNode.m_expectedValue) {
             if (!solverNode.m_capturedValue) {
                 solverNode.m_forLoop->m_matchStatus = SolverStateNode::MatchStatus::failed;
-                ret                                 = std::make_unique<List>(w, std.Cell);
+                ret->clear();
                 return;
             }
             solverNode.addForLoopBody(*solverNode.m_forLoop);
@@ -981,7 +898,7 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
             }
             if (solverNode.m_capturedValue != solverNode.m_expectedValue) {
                 solverNode.m_forLoop->m_matchStatus = SolverStateNode::MatchStatus::failed;
-                ret                                 = std::make_unique<List>(w, std.Cell);
+                ret->clear();
                 return;
             }
         }
@@ -997,7 +914,10 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
             ret->add(builder);
             return;
         }
-        for (auto& builder : *node.m_builders) {
+        if (entry->missing(id.builders)) {
+            return;
+        }
+        for (auto& builder : (*entry)[id.builders]) {
             ret->add(builder);
         }
     };
@@ -1021,12 +941,11 @@ List* ToolFinder::solve(CellI& equation)
     for (auto solver : solvers) {
         Object resultVar(w, std.op.ConstVar, "solved");
         resultVar.set(id.value, equation);
-        for (BuilderChainNode& builderChainNode : *solver) {
-            if (builderChainNode.m_transformerBuilder) {
-                buildTool({ resultVar, w.ast.member(id.value), resultVar[id.value], *builderChainNode.m_transformerBuilder });
-                TRACE(toolFinderExplore, "transfered as: {}", resultVar[id.value].printAsValue());
-            }
-            if (builderChainNode.m_mutatingBuilders) {
+        for (auto& step : *solver) {
+            if (&step.__type__() != &std.op.BuilderNode) {
+                buildTool({ resultVar, w.ast.member(id.value), resultVar[id.value], step });
+                TRACE(toolFinderExplore, "transformed as: {}", resultVar[id.value].printAsValue());
+            } else {
                 struct TreeNode
                 {
                     CellI& m_outCell;
@@ -1035,8 +954,7 @@ List* ToolFinder::solve(CellI& equation)
                     CellI& m_builderNode;
                 };
                 std::list<TreeNode> nodes;
-                nodes.push_back({ resultVar, id.value, resultVar[id.value], *builderChainNode.m_mutatingBuilders });
-                bool first = true;
+                nodes.push_back({ resultVar, id.value, resultVar[id.value], step });
 
                 int i = 1;
                 while (!nodes.empty()) {
@@ -1069,11 +987,11 @@ List* ToolFinder::solve(CellI& equation)
 }
 
 // ============================================================================
-void ToolFinder::addSolver(CellI& description, std::list<BuilderChainNode>& solver)
+void ToolFinder::addSolver(CellI& description, std::initializer_list<CellI*> steps)
 {
     TRACE(toolFinderExplore, "addSolver {}", description.label());
     std::deque<StackNode> stack;
-    Node* currentNode    = getRootNodeForDescriptionKind(DescriptionKind::solver);
+    auto path = std::make_unique<IndexList>(w);
     CellI* memberItemPtr = &description.__type__()[id.memberIds][id.first];
     CellI* currentPtr    = &description;
 
@@ -1088,28 +1006,28 @@ void ToolFinder::addSolver(CellI& description, std::list<BuilderChainNode>& solv
 
         if (&memberRelation == &std.op.Member.Relation.external) {
             if (&memberRole == &std.op.Member.Role.constValue) {
-                addKeyWithConstValue(currentNode, memberName, current[memberName]);
+                addKeyWithConstValue(*path, memberName, current[memberName]);
             } else if (&memberRole == &std.op.Member.Role.constVarValue) {
-                addKeyWithConstValue(currentNode, memberName, current[memberName][id.value]);
+                addKeyWithConstValue(*path, memberName, current[memberName][id.value]);
             } else if (&memberRole == &std.op.Member.Role.input) {
                 CellI& memberValue = current[memberName];
                 TRACE(toolFinderExplore, "addValue {}", memberName.label());
-                addValue(currentNode, memberName);
+                path->add(memberName);
                 if (&memberValue.__type__() == &std.op.ConstVar) {
                     if (memberValue.has(id.value)) {
-                        addKeyWithConstValue(currentNode, id.op, id.value);
-                        addValue(currentNode, memberValue[id.value]);
+                        addKeyWithConstValue(*path, id.op, id.value);
+                        appendLiteral(*path, memberValue[id.value]);
                     } else {
-                        addKeyWithConstValue(currentNode, id.op, id.push);
-                        addKeyWithConstValue(currentNode, id.__type__, std.op.ConstVar);
-                        addKeyWithConstValue(currentNode, id.op, id.pop);
+                        addKeyWithConstValue(*path, id.op, id.push);
+                        addKeyWithConstValue(*path, id.__type__, std.op.ConstVar);
+                        addKeyWithConstValue(*path, id.op, id.pop);
                     }
                 } else if (&memberValue.__type__() == &std.op.UnknownVar) {
-                    addKeyWithConstValue(currentNode, id.op, id.push);
-                    addKeyWithConstValue(currentNode, id.__type__, std.op.UnknownVar);
-                    addKeyWithConstValue(currentNode, id.op, id.pop);
+                    addKeyWithConstValue(*path, id.op, id.push);
+                    addKeyWithConstValue(*path, id.__type__, std.op.UnknownVar);
+                    addKeyWithConstValue(*path, id.op, id.pop);
                 } else {
-                    addKeyWithConstValue(currentNode, id.op, id.push);
+                    addKeyWithConstValue(*path, id.op, id.push);
                     stack.push_back({ currentPtr, memberItemPtr, nullptr });
                     currentPtr    = &memberValue;
                     memberItemPtr = &memberValue.__type__()[id.memberIds][id.first];
@@ -1118,7 +1036,7 @@ void ToolFinder::addSolver(CellI& description, std::list<BuilderChainNode>& solv
             }
         } else {
             CellI& memberValue = current[memberName];
-            addKeyWithConstValue(currentNode, id.op, id.push);
+            addKeyWithConstValue(*path, id.op, id.push);
             stack.push_back({ currentPtr, memberItemPtr, nullptr });
             currentPtr    = &memberValue;
             memberItemPtr = &memberValue.__type__()[id.memberIds][id.first];
@@ -1130,16 +1048,19 @@ void ToolFinder::addSolver(CellI& description, std::list<BuilderChainNode>& solv
             currentPtr    = stack.back().effectPtr;
             memberItemPtr = stack.back().slotItemPtr;
             stack.pop_back();
-            addKeyWithConstValue(currentNode, id.op, id.pop);
+            addKeyWithConstValue(*path, id.op, id.pop);
             memberItemPtr = memberItemPtr->getNextOrNullptr();
         }
     }
-    if (!currentNode->m_solver.empty()) {
-        std::cout << "";
+    auto& entry = m_solvers.store(std::move(path), description);
+    if (entry.missing(id.solver)) {
+        entry.set(id.solver, *new IndexList(w));
     }
-    currentNode->m_isLeaf = 1;
-    currentNode->m_effect = &description;
-    currentNode->m_solver = solver;
+    auto& chain = static_cast<List&>(entry[id.solver]);
+    chain.clear();
+    for (auto* step : steps) {
+        chain.add(*step);
+    }
 }
 
 // ============================================================================
@@ -1218,19 +1139,13 @@ std::ostream& operator<<(std::ostream& os, const ToolFinder::SolverStateNode::In
 }
 
 // ============================================================================
-ToolFinder::SolverState::SolverState(Node* rootNode, ToolFinder& toolFinder, CellI& description) :
+ToolFinder::SolverState::SolverState(CellI* rootNode, ToolFinder& toolFinder, CellI& description) :
     m_toolFinder(toolFinder),
     m_description(description)
 {
     auto& id = description.w.id;
     SolverPointer solverPointer(m_description);
     m_startSolverNode = std::make_unique<SolverStateNode>(*this, solverPointer, rootNode);
-}
-
-// ============================================================================
-std::list<std::list<ToolFinder::BuilderChainNode>*>& ToolFinder::SolverState::results()
-{
-    return m_results;
 }
 
 // ============================================================================
@@ -1533,7 +1448,7 @@ bool ToolFinder::SolverPointer::isLast()
 }
 
 // ============================================================================
-ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer solverPointer, Node* nodePtr) :
+ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer solverPointer, CellI* nodePtr) :
     m_state(state),
     m_inputCommand(InputCommand::and_),
     m_nodePtr(nodePtr),
@@ -1548,7 +1463,7 @@ ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer s
 }
 
 // ============================================================================
-ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer solverPointer, Node* nodePtr, SolverStateNode& parent) :
+ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer solverPointer, CellI* nodePtr, SolverStateNode& parent) :
     m_state(state),
     m_inputCommand(InputCommand::and_),
     m_nodePtr(nodePtr),
@@ -1563,12 +1478,12 @@ ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer s
 {
 }
 
-bool ToolFinder::SolverStateNode::checkConstValue(Node*& node, CellI& value)
+bool ToolFinder::SolverStateNode::checkConstValue(CellI*& node, CellI& value)
 {
     return m_state.m_toolFinder.checkConstValue(node, value);
 }
 
-bool ToolFinder::SolverStateNode::checkConstKeyValue(Node*& node, CellI& key, CellI& value)
+bool ToolFinder::SolverStateNode::checkConstKeyValue(CellI*& node, CellI& key, CellI& value)
 {
     return m_state.m_toolFinder.checkConstKeyValue(node, key, value);
 }
@@ -1644,17 +1559,15 @@ CellI* ToolFinder::SolverStateNode::saveCurrentPath()
     return &ret;
 }
 
-bool ToolFinder::SolverStateNode::SubCommand::evaluate(ToolFinder& toolFinder, Node*& node)
+bool ToolFinder::SolverStateNode::SubCommand::evaluate(ToolFinder& toolFinder, CellI*& node)
 {
     switch (m_kind) {
     case Kind::nop:
         return true;
     case Kind::checkKey:
         return toolFinder.checkConstValue(node, *m_key1);
-    case Kind::checkAndCaptureValue: {
-        bool ret = toolFinder.checkConstValue(node, *m_key1);
-        return ret;
-    }
+    case Kind::checkAndCaptureValue:
+        return toolFinder.checkLiteral(node, *m_key1);
     case Kind::checkKeyValue:
         return toolFinder.checkConstKeyValue(node, *m_key1, *m_key2);
     };
@@ -1712,27 +1625,22 @@ void ToolFinder::SolverStateNode::initForLoopDefaultValues(CellI& solverNode)
     CellI& statementCell    = astForCell[id.statement];
     CellI& container        = astForCell[id.container][id.value];
     CellI* expectedValuePtr = nullptr;
-    Node* node              = m_nodePtr;
+    CellI* node             = m_nodePtr;
     m_inputCommand          = InputCommand::forHead;
 
     if (!checkConstKeyValue(node, id.__type__, std.ast.For) ||
-        !checkConstValue(node, id.container) ||
-        !checkConstValue(node, container) ||
+        !checkConstKeyValue(node, id.container, container) ||
         !checkConstValue(node, id.variable) ||
         !checkConstKeyValue(node, id.op, id.value)) {
         TRACE(toolFinderExplore, "There are no values stored for this container");
         m_matchStatus = MatchStatus::failed;
         return;
     }
-    for (auto& [key, nextNode] : (*node).m_children) {
-        if (key == &id.next) {
-            continue;
-        } else if (key != &id.next) {
-            expectedValuePtr = key;
-        }
-    }
-
+    forEachLiteral(*node, [&](CellI& value) {
+        expectedValuePtr = &value;
+    });
     if (!expectedValuePtr) {
+        m_matchStatus = MatchStatus::failed;
         return;
     }
 
@@ -1817,12 +1725,12 @@ void ToolFinder::SolverStateNode::pointer(SolverPointer& solverPointer)
 }
 
 // ============================================================================
-std::list<std::list<ToolFinder::BuilderChainNode>*> ToolFinder::getSolvers(CellI& description)
+std::vector<CellI*> ToolFinder::getSolvers(CellI& description)
 {
     TRACE(toolFinderExplore, "getSolvers {}", description.label());
 
-    std::list<std::list<ToolFinder::BuilderChainNode>*> results;
-    SolverState solverState(getRootNodeForDescriptionKind(DescriptionKind::solver), *this, description);
+    std::vector<CellI*> results;
+    SolverState solverState(&m_solvers[id.rootNode], *this, description);
 
     solverState.m_processFn = [this](std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
         SolverPointer pointer = solverNodePtr->pointer();
@@ -1871,8 +1779,8 @@ std::list<std::list<ToolFinder::BuilderChainNode>*> ToolFinder::getSolvers(CellI
 
         auto& child1 = solverNode.addChild();
         child1.checkKey(memberName);
-        child1.checkKeyValue(id.op, id.value);
-        child1.checkKey(memberValue[id.value]);
+        child1.checkKey(id.op);
+        child1.checkKeyValue(id.value, memberValue[id.value]);
 
         auto& child2 = solverNode.addChild();
         child2.checkKey(memberName);
@@ -1917,9 +1825,11 @@ std::list<std::list<ToolFinder::BuilderChainNode>*> ToolFinder::getSolvers(CellI
     solverState.m_popFn = [this](SolverStateNode& solverNode) {
         solverNode.checkKeyValue(id.op, id.pop);
     };
-    solverState.m_resultFn = [&results](SolverStateNode& solverNode) {
-        Node& node = *solverNode.m_nodePtr;
-        results.push_back(&node.m_solver);
+    solverState.m_resultFn = [this, &results](SolverStateNode& solverNode) {
+        auto* entry = terminalEntry(*solverNode.m_nodePtr);
+        if (entry && entry->has(id.solver)) {
+            results.push_back(&(*entry)[id.solver]);
+        }
     };
 
     solverState.run();
@@ -1927,17 +1837,11 @@ std::list<std::list<ToolFinder::BuilderChainNode>*> ToolFinder::getSolvers(CellI
     return results;
 }
 
-struct SolverStackNode
-{
-    CellI* effectPtr   = nullptr;
-    CellI* slotItemPtr = nullptr;
-};
-
 // ============================================================================
-void ToolFinder::addPermutation(Node* rootNode, CellI& description)
+bool ToolFinder::rememberPermutation(ToolIndex& permutations, CellI& description)
 {
     std::deque<StackNode> stack;
-    Node* currentNode    = rootNode;
+    auto path = std::make_unique<IndexList>(w);
     CellI* memberItemPtr = &description.__type__()[id.memberIds][id.first];
     CellI* currentPtr    = &description;
 
@@ -1952,16 +1856,16 @@ void ToolFinder::addPermutation(Node* rootNode, CellI& description)
 
         if (&memberRelation == &std.op.Member.Relation.external) {
             if (&memberRole == &std.op.Member.Role.constValue) {
-                addKeyWithConstValue(currentNode, memberName, current[memberName]);
-            } else if (&memberRole == &std.op.Member.Role.constValue) {
-                addKeyWithConstValue(currentNode, memberName, current[memberName][id.value]);
+                addKeyWithConstValue(*path, memberName, current[memberName]);
+            } else if (&memberRole == &std.op.Member.Role.constVarValue) {
+                addKeyWithConstValue(*path, memberName, current[memberName][id.value]);
             } else if (&memberRole == &std.op.Member.Role.input) {
-                addValue(currentNode, memberName);
                 CellI& memberValue = current[memberName];
                 if ((&memberValue.__type__() == &std.op.ConstVar) || (&memberValue.__type__() == &std.op.UnknownVar)) {
-                    addKeyWithConstValue(currentNode, memberName, memberValue);
+                    addKeyWithConstValue(*path, memberName, memberValue);
                 } else {
-                    addKeyWithConstValue(currentNode, id.op, id.push);
+                    path->add(memberName);
+                    addKeyWithConstValue(*path, id.op, id.push);
                     stack.push_back({ currentPtr, memberItemPtr, nullptr });
                     currentPtr    = &memberValue;
                     memberItemPtr = &memberValue.__type__()[id.memberIds][id.first];
@@ -1970,137 +1874,7 @@ void ToolFinder::addPermutation(Node* rootNode, CellI& description)
             }
         } else {
             CellI& memberValue = current[memberName];
-            addKeyWithConstValue(currentNode, id.op, id.push);
-            stack.push_back({ currentPtr, memberItemPtr, nullptr });
-            currentPtr    = &memberValue;
-            memberItemPtr = &memberValue.__type__()[id.memberIds][id.first];
-            continue;
-        }
-
-        memberItemPtr = memberItemPtr->getNextOrNullptr();
-        while (!memberItemPtr && !stack.empty()) {
-            currentPtr   = stack.back().effectPtr;
-            memberItemPtr = stack.back().slotItemPtr;
-            stack.pop_back();
-            addKeyWithConstValue(currentNode, id.op, id.pop);
-            memberItemPtr = memberItemPtr->getNextOrNullptr();
-        }
-    }
-    currentNode->m_isLeaf = 1;
-    currentNode->m_effect = &description;
-}
-
-// ============================================================================
-bool ToolFinder::checkConstValue(Node*& node, CellI& value)
-{
-    auto keyFindIt = node->m_children.find(&value);
-    if (keyFindIt == node->m_children.end()) {
-        return false;
-    }
-    TRACE(toolFinderLookup, "MATCH: {}", value.label());
-    node = keyFindIt->second;
-    return true;
-}
-
-// ============================================================================
-bool ToolFinder::checkConstKeyValue(Node*& node, CellI& key, CellI& value)
-{
-    TRACE(toolFinderExplore, "checkConstKeyValue {}: {}", key.label(), value.label());
-    // __type__ is a special key as it can not be a key in a trie node so escaped with "op type"
-    if (&key == &id.__type__) {
-        auto opFindIt = node->m_children.find(&id.op);
-        if (opFindIt != node->m_children.end()) {
-            Node* opNode = opFindIt->second;
-            for (auto& [opKey, nextNode] : opNode->m_children) {
-                if (opKey == &id.type) {
-                    node             = nextNode;
-                    auto valueFindIt = node->m_children.find(&value);
-                    if (valueFindIt != node->m_children.end()) {
-                        TRACE(toolFinderLookup, "MATCH: op");
-                        TRACE(toolFinderLookup, "MATCH: type");
-                        TRACE(toolFinderLookup, "MATCH: {}", value.label());
-                        node = valueFindIt->second;
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    } else {
-        auto keyFindIt = node->m_children.find(&key);
-        if (keyFindIt == node->m_children.end()) {
-            return false;
-        } else {
-            TRACE(toolFinderLookup, "MATCH: {}", key.label());
-            node = keyFindIt->second;
-        }
-    }
-
-    // ok, key was found, now check the value
-    auto findIt = node->m_children.find(&value);
-    if (findIt == node->m_children.end()) {
-        return false;
-    } else {
-        TRACE(toolFinderLookup, "MATCH: {}", value.label());
-        node = findIt->second;
-        return true;
-    }
-
-    return false;
-}
-
-// ============================================================================
-bool ToolFinder::hasPermutation(Node* rootNode, CellI& description)
-{
-    std::deque<StackNode> stack;
-    Node* currentNode    = rootNode;
-    CellI* memberItemPtr = &description.__type__()[id.memberIds][id.first];
-    CellI* currentPtr    = &description;
-
-    while (memberItemPtr) {
-        CellI& current        = *currentPtr;
-        CellI& memberItem     = *memberItemPtr;
-        CellI& memberKV       = memberItem[id.value];
-        CellI& member         = memberKV[id.value];
-        CellI& memberName     = member[id.name];
-        CellI& memberRelation = member[id.relation];
-        CellI& memberRole     = member[id.role];
-
-        if (&memberRelation == &std.op.Member.Relation.external) {
-            if (&memberRole == &std.op.Member.Role.constValue) {
-                CellI& memberValue = current[memberName];
-                if (!checkConstKeyValue(currentNode, memberName, memberValue)) {
-                    return false;
-                }
-            } else if (&memberRole == &std.op.Member.Role.constValue) {
-                CellI& memberValue = current[memberName];
-                if (!checkConstKeyValue(currentNode, memberName, memberValue[id.value])) {
-                    return false;
-                }
-            } else if (&memberRole == &std.op.Member.Role.input) {
-                if (!checkConstValue(currentNode, memberName)) {
-                    return false;
-                }
-                CellI& memberValue = current[memberName];
-                if ((&memberValue.__type__() == &std.op.ConstVar) || (&memberValue.__type__() == &std.op.UnknownVar)) {
-                    if (!checkConstKeyValue(currentNode, memberName, memberValue)) {
-                        return false;
-                    }
-                } else {
-                    if (!checkConstKeyValue(currentNode, id.op, id.push)) {
-                        return false;
-                    }
-                    stack.push_back({ currentPtr, memberItemPtr, nullptr });
-                    currentPtr    = &memberValue;
-                    memberItemPtr = &memberValue.__type__()[id.memberIds][id.first];
-                    continue;
-                }
-            }
-        } else {
-            CellI& memberValue = current[memberName];
-            if (!checkConstKeyValue(currentNode, id.op, id.push)) {
-                return false;
-            }
+            addKeyWithConstValue(*path, id.op, id.push);
             stack.push_back({ currentPtr, memberItemPtr, nullptr });
             currentPtr    = &memberValue;
             memberItemPtr = &memberValue.__type__()[id.memberIds][id.first];
@@ -2112,16 +1886,46 @@ bool ToolFinder::hasPermutation(Node* rootNode, CellI& description)
             currentPtr    = stack.back().effectPtr;
             memberItemPtr = stack.back().slotItemPtr;
             stack.pop_back();
-            if (!checkConstKeyValue(currentNode, id.op, id.pop)) {
-                return false;
-            }
+            addKeyWithConstValue(*path, id.op, id.pop);
             memberItemPtr = memberItemPtr->getNextOrNullptr();
         }
     }
-    if (currentNode && currentNode->m_isLeaf) {
-        return true;
+    if (permutations.hasKey(*path)) {
+        return false;
     }
-    return false;
+    permutations.store(std::move(path), description);
+    return true;
+}
+
+// ============================================================================
+bool ToolFinder::checkConstValue(CellI*& node, CellI& value)
+{
+    if (!node || node->missing(id.children) || &value == &id.__type__) {
+        return false;
+    }
+    auto& children = (*node)[id.children];
+    if (children.missing(value)) {
+        return false;
+    }
+    TRACE(toolFinderLookup, "MATCH: {}", value.label());
+    node = &children[value];
+    return true;
+}
+
+bool ToolFinder::checkLiteral(CellI*& node, CellI& value)
+{
+    if (&value == &id.__type__ || &value == &id.op) {
+        return checkConstValue(node, id.op) && checkConstValue(node, &value == &id.__type__ ? id.type : id.op);
+    }
+    return checkConstValue(node, value);
+}
+
+bool ToolFinder::checkConstKeyValue(CellI*& node, CellI& key, CellI& value)
+{
+    if (&key == &id.__type__) {
+        return checkConstValue(node, id.op) && checkConstValue(node, id.type) && checkLiteral(node, value);
+    }
+    return checkConstValue(node, key) && checkLiteral(node, value);
 }
 
 // ============================================================================
@@ -2309,7 +2113,7 @@ public:
 };
 
 // ============================================================================
-std::list<ToolFinder::RecombineResult> ToolFinder::recombine(Node* rootNode, CellI& description)
+std::list<ToolFinder::RecombineResult> ToolFinder::recombine(ToolIndex& permutations, CellI& description)
 {
     std::deque<RecombineInfo> recombineInfos;
     Object outCell(w, std.op.ConstVar);
@@ -2348,8 +2152,7 @@ std::list<ToolFinder::RecombineResult> ToolFinder::recombine(Node* rootNode, Cel
             }
         }
         CellI& tool = outCell[id.value];
-        if (!hasPermutation(rootNode, tool)) {
-            addPermutation(rootNode, tool);
+        if (rememberPermutation(permutations, tool)) {
             struct TreeNode
             {
                 RecombineInfo& m_recombineInfo;
@@ -2602,19 +2405,18 @@ void ToolFinder::buildTool(const BuildToolInfo& buildToolInfo)
 }
 
 // ============================================================================
-ToolFinder::Node* ToolFinder::getRootNodeForDescriptionKind(DescriptionKind descriptionKind)
+ToolFinder::ToolIndex& ToolFinder::indexFor(DescriptionKind descriptionKind)
 {
     switch (descriptionKind) {
     case DescriptionKind::consequence:
-        return m_consequenceRootNode.get();
+        return m_consequences;
     case DescriptionKind::selfBuilder:
-        return m_selfBuilderRootNode.get();
+        return m_selfBuilders;
     case DescriptionKind::solver:
-        return m_solverRootNode.get();
+        return m_solvers;
     case DescriptionKind::knowledge:
-        return m_knowledgeRootNode.get();
+        return m_knowledge;
     }
-
     panic("Unknown description kind!");
 }
 
@@ -2980,12 +2782,6 @@ void ToolFinder::findConversionToolsByContainer2(ToolFinder& localContext, CellI
 }
 
 // ============================================================================
-std::string ToolFinder::printConsequenceNodesAsGrapviz()
-{
-    return m_consequenceRootNode->printAsGrapviz(w);
-}
-
-// ============================================================================
 void ToolFinder::exploreSlotManipulations()
 {
     Object& x = *new Object(w, std.Number, "X");
@@ -3046,7 +2842,7 @@ void ToolFinder::exploreSlotManipulations()
             booleanTool.set(id.rhs, w.op.const_(w.false_));
             exploreSlotManipulationFor(opEqual);
 
-            m_consequenceRootNode->printAsGrapviz(w);
+            printConsequenceNodesAsGrapviz();
 
             continue;
         }
@@ -3101,8 +2897,8 @@ void ToolFinder::exploreSlotManipulationFor(CellI& description)
     DEBUG(toolFinderExplore, "");
     DEBUG(toolFinderExplore, "input: {}", description.printAsValue());
 
-    Node* rootNode    = new Node();
-    auto permutations = recombine(rootNode, description);
+    ToolIndex seen(w, "permutations");
+    auto permutations = recombine(seen, description);
     for (auto& permutationResult : permutations) {
         CellI& permutation = permutationResult.m_recombinedTool;
         auto buildersPtr = findBuildersForDescription(permutation, DescriptionKind::consequence);
@@ -3123,23 +2919,16 @@ void ToolFinder::exploreSlotManipulationFor(CellI& description)
             TRACE(toolFinderExplore, "  1. build: {}", tool1.printAsValue());
             if (&tool1.__type__() == &std.op.Equal && (&tool1[id.lhs].__type__() == &std.op.UnknownVar) && (&tool1[id.rhs].__type__() == &std.op.ConstVar)) {
                 DEBUG(toolFinderExplore, "  1. result: {}", tool1.printAsValue());
-                std::list<BuilderChainNode> builderChain;
-                builderChain.push_back({ nullptr, permutationResult.m_builderForTool });
-                builderChain.push_back({ &builderWithTool1.m_builder, nullptr });
-                addSolver(description, builderChain);
+                addSolver(description, { permutationResult.m_builderForTool, &builderWithTool1.m_builder });
                 return;
             }
-            auto tool1Permutations = recombine(rootNode, tool1);
+            auto tool1Permutations = recombine(seen, tool1);
             for (auto& tool1PermutationResult : tool1Permutations) {
                 CellI& tool1Permutation = tool1PermutationResult.m_recombinedTool;
                 TRACE(toolFinderExplore, "  1. permutation: {}", tool1Permutation.printAsValue());
                 if (tool1PermutationResult.m_isConstantFoldingPossible && (&tool1Permutation[id.lhs].__type__() == &std.op.UnknownVar)) {
                     DEBUG(toolFinderExplore, "  1. result: {}", tool1Permutation.printAsValue());
-                    std::list<BuilderChainNode> builderChain;
-                    builderChain.push_back({ nullptr, permutationResult.m_builderForTool });
-                    builderChain.push_back({ &builderWithTool1.m_builder, nullptr });
-                    builderChain.push_back({ nullptr, tool1PermutationResult.m_builderForTool });
-                    addSolver(description, builderChain);
+                    addSolver(description, { permutationResult.m_builderForTool, &builderWithTool1.m_builder, tool1PermutationResult.m_builderForTool });
                     return;
                 }
                 auto buildersPtr = findBuildersForDescription(tool1Permutation, DescriptionKind::consequence);
@@ -3157,20 +2946,15 @@ void ToolFinder::exploreSlotManipulationFor(CellI& description)
                 for (auto& builderWithTool2 : tools2) {
                     auto& tool2 = builderWithTool2.m_tool;
                     TRACE(toolFinderExplore, "    2. result: {}", tool2.printAsValue());
-                    auto tool2Permutations = recombine(rootNode, tool2);
+                    auto tool2Permutations = recombine(seen, tool2);
                     for (auto& tool2PermutationResult : tool2Permutations) {
                         CellI& tool2Permutation = tool2PermutationResult.m_recombinedTool;
                         TRACE(toolFinderExplore, "    2. permutation: {}", tool2Permutation.printAsValue());
                         if (tool2PermutationResult.m_isConstantFoldingPossible && (&tool2Permutation[id.lhs].__type__() == &std.op.UnknownVar)) {
                             TRACE(toolFinderExplore, "  1. result: {}", tool1Permutation.printAsValue());
                             DEBUG(toolFinderExplore, "  2. result: {}", tool2Permutation.printAsValue());
-                            std::list<BuilderChainNode> builderChain;
-                            builderChain.push_back({ nullptr, permutationResult.m_builderForTool });
-                            builderChain.push_back({ &builderWithTool1.m_builder, nullptr });
-                            builderChain.push_back({ nullptr, tool1PermutationResult.m_builderForTool });
-                            builderChain.push_back({ &builderWithTool2.m_builder, nullptr });
-                            builderChain.push_back({ nullptr, tool2PermutationResult.m_builderForTool });
-                            addSolver(description, builderChain);
+                            addSolver(description, { permutationResult.m_builderForTool, &builderWithTool1.m_builder,
+                                tool1PermutationResult.m_builderForTool, &builderWithTool2.m_builder, tool2PermutationResult.m_builderForTool });
                             return;
                         }
                     }

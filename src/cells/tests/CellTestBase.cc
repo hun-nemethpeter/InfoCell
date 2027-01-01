@@ -71,6 +71,8 @@ void CellTest::createWorld(std::function<void()> loggerLevelInit)
 
 void CellTest::freeWorld()
 {
+    // TestLib owns a ToolFinder whose indexes still need the world during teardown.
+    m_staticData.reset();
     m_world.reset();
 }
 

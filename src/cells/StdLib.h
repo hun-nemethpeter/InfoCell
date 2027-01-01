@@ -803,6 +803,8 @@ public:
     Object String;
     Object Struct;
     Object StructReference;
+    Object ToolEntry;
+    Object ToolFinder;
     Object TrieMap;
     Object TrieMapNode;
 

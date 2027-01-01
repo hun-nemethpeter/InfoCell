@@ -1,11 +1,11 @@
 #pragma once
 #include "Ast.h"
 #include "Cells.h"
+#include "ToolFinder.h"
 
 namespace infocell {
 namespace cells {
 
-class ToolFinder;
 class World;
 class Library : public Object
 {
@@ -30,7 +30,7 @@ public:
 
     ToolFinder& toolFinder();
 
-    ToolFinder& m_toolFinder;
+    ToolFinder m_toolFinder;
 };
 
 } // namespace cells

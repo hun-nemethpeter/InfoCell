@@ -1,13 +1,14 @@
 ﻿#include "cells/tests/CellTestBase.h"
 #include "cells/ToolFinder.h"
 #include "util/Panic.h"
+#include <set>
 
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
 #include "util/Log.h"
 
 using namespace infocell;
 using namespace infocell::cells;
-using infocell::cells::test::TestBase;
+using infocell::cells::test::CellTest;
 
 static spdlog::logger* s_logger = nullptr;
 
@@ -157,6 +158,202 @@ TEST_F(ToolFinderTest, Serialize_ForLoopHeaderWithDefaultValues)
         EXPECT_EQ(&*token, &expectedId);
         ++token;
     }
+}
+
+TEST_F(ToolFinderTest, LibraryIndexesAreTraversableCells)
+{
+    auto& library = w.stdLib();
+    bool declaresFinder = false;
+    for (auto& field : library.membersList()) {
+        if (&field[id.key] == &id.toolFinder) {
+            declaresFinder = true;
+        }
+    }
+    ASSERT_TRUE(declaresFinder);
+    ASSERT_TRUE(library.has(id.toolFinder));
+    CellI& finder = library[id.toolFinder];
+    EXPECT_EQ(&finder, &library.toolFinder());
+    EXPECT_EQ(&finder.__type__(), &std.ToolFinder);
+    ASSERT_TRUE(finder.has(id.tools));
+    EXPECT_TRUE(finder[id.tools].has(id.first));
+
+    int indexes = 0;
+    for (auto& field : finder.membersList()) {
+        auto& name = field[id.key];
+        if (&name == &id.tools) {
+            continue;
+        }
+        SCOPED_TRACE(name.label());
+        ASSERT_TRUE(finder.has(name));
+        auto& index = finder[name];
+        ASSERT_TRUE(index.isA(std.TrieMap));
+        ASSERT_TRUE(index.has(id.rootNode));
+        ASSERT_TRUE(index[id.list].isA(std.List));
+        auto& root = index[id.rootNode];
+        EXPECT_FALSE(root.has(id.parent));
+        std::vector<CellI*> pending { &root };
+        int terminals = 0;
+        while (!pending.empty()) {
+            auto* node = pending.back();
+            pending.pop_back();
+            ASSERT_EQ(&node->__type__(), &std.TrieMapNode);
+            if (node->has(id.children)) {
+                auto& children = (*node)[id.children];
+                for (auto& member : children.membersList()) {
+                    auto& key = member[id.key];
+                    ASSERT_TRUE(children.has(key));
+                    auto& child = children[key];
+                    ASSERT_TRUE(child.has(id.parent));
+                    EXPECT_EQ(&child[id.parent], node);
+                    pending.push_back(&child);
+                }
+            }
+            if (node->missing(id.data)) {
+                continue;
+            }
+            auto& data = (*node)[id.data];
+            ASSERT_TRUE(data.isA(std.ListNode));
+            auto& pair = data[id.value];
+            auto& entry = pair[id.value];
+            ASSERT_EQ(&entry.__type__(), &std.ToolEntry);
+            ASSERT_TRUE(entry.has(id.effect));
+            auto* replay = &root;
+            for (auto& token : pair[id.key]) {
+                ASSERT_TRUE(replay->has(id.children));
+                auto& children = (*replay)[id.children];
+                ASSERT_TRUE(children.has(token));
+                replay = &children[token];
+            }
+            EXPECT_EQ(replay, node);
+            if (&name == &id.solvers) {
+                ASSERT_TRUE(entry.has(id.solver));
+                EXPECT_TRUE(entry[id.solver].has(id.first));
+                for (auto& step : entry[id.solver]) {
+                    EXPECT_TRUE(step.isA(std.List) || step.isA(std.op.BuilderNode));
+                }
+            } else if (&name != &id.knowledge) {
+                EXPECT_TRUE(entry.has(id.tool));
+                ASSERT_TRUE(entry.has(id.builders));
+                EXPECT_TRUE(entry[id.builders].has(id.first));
+            }
+            ++terminals;
+        }
+        if (&name != &id.knowledge) {
+            EXPECT_GT(terminals, 0);
+        }
+        EXPECT_EQ(&index[id.size], &w.pools.numbers.get(terminals));
+        EXPECT_EQ(&index[id.size], &index[id.list][id.size]);
+        ++indexes;
+    }
+    EXPECT_EQ(indexes, 4);
+}
+
+TEST_F(ToolFinderTest, KnowledgeRetainsBothAPrefixAndItsExtension)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    Object x(w, std.Number, "X");
+    auto header = [&](List& values) -> CellI& {
+        return compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(x), values).in(w.ast._(container)));
+    };
+    auto& prefix = header(w.list(w.ast._(_3_)));
+    auto& extended = header(w.list(w.ast._(_3_), w.ast._(_1_)));
+    auto& prefixKey = serializeEffect(prefix);
+    auto& extendedKey = serializeEffect(extended);
+    auto& knowledge = static_cast<TrieMap&>((*this)[id.knowledge]);
+    addPrompt(prefix);
+    ASSERT_TRUE(knowledge.hasKey(prefixKey));
+    auto& entry = knowledge.getValue(prefixKey);
+    addPrompt(extended);
+    addPrompt(prefix);
+    ASSERT_EQ(knowledge.size(), 2);
+    ASSERT_TRUE(knowledge.hasKey(extendedKey));
+    EXPECT_EQ(&knowledge.getValue(prefixKey), &entry);
+    EXPECT_EQ(&entry[id.effect], &prefix);
+    EXPECT_EQ(&knowledge.getValue(extendedKey)[id.effect], &extended);
+    CellI* node = &knowledge[id.rootNode];
+    for (auto& token : prefixKey) {
+        node = &(*node)[id.children][token];
+    }
+    EXPECT_TRUE(node->has(id.children));
+    EXPECT_EQ(&(*node)[id.data][id.value][id.value], &entry);
+}
+
+TEST_F(ToolFinderTest, KnowledgeCapturesLiteralsThroughTrieChildren)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    Object x(w, std.Number, "X");
+    auto& a = w.ast;
+    auto contains = [&](CellI& item) -> CellI& {
+        return compiler.compileAsPrompt(a.equal(a.call(a._(container), "contains")(id.value, item), a.true_()));
+    };
+    auto& query = contains(a.unknown_(x));
+    EXPECT_TRUE(findBuildersForDescription(query, DescriptionKind::knowledge)->empty());
+    addPrompt(contains(a._(_3_)));
+    addPrompt(contains(a._(_1_)));
+    addPrompt(contains(a._(_3_)));
+    auto builders = findBuildersForDescription(query, DescriptionKind::knowledge);
+    ASSERT_EQ(builders->size(), 2);
+    std::set<CellI*> captures;
+    for (auto& builder : *builders) {
+        captures.insert(&builder[id.last][id.value][id.value]);
+    }
+    EXPECT_EQ(captures, (std::set<CellI*> { &_3_, &_1_ }));
+    EXPECT_EQ(&(*this)[id.knowledge][id.size], &_2_);
+}
+
+TEST_F(ToolFinderTest, KnowledgeDistinguishesEscapedLiterals)
+{
+    Object x(w, std.String, "X");
+    auto& query = w.op.equal(w.op.unknown_(x), w.op.const_(id.op));
+    for (CellI* literal : { &id.op, &id.__type__, &id.type }) {
+        addPrompt(w.op.equal(w.op.const_(*literal), w.op.const_(id.op)));
+    }
+    auto builders = findBuildersForDescription(query, DescriptionKind::knowledge);
+    ASSERT_EQ(builders->size(), 3);
+    std::set<CellI*> captures;
+    for (auto& builder : *builders) {
+        captures.insert(&builder[id.last][id.value][id.value]);
+    }
+    EXPECT_EQ(captures, (std::set<CellI*> { &id.op, &id.__type__, &id.type }));
+}
+
+TEST_F(ToolFinderTest, TemporaryKnowledgeReleasesIndexCells)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    Object x(w, std.Number, "X");
+    auto& defaults = w.list(w.ast._(_3_), w.ast._(_1_));
+    auto& header = compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(x), defaults).in(w.ast._(container)));
+    auto useIndex = [&]() {
+        ToolFinder local(w);
+        local.addPrompt(header);
+        local.addPrompt(header);
+    };
+    useIndex();
+    const int live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) {
+        useIndex();
+    }
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+}
+
+TEST_F(ToolFinderTest, FailedPromptLeavesNoPartialPath)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    Object x(w, std.Number, "X");
+    auto& defaults = w.list(w.ast._(_3_), w.ast._(_1_));
+    auto& header = compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(x), defaults).in(w.ast._(container)));
+    header[id.values][id.last][id.value].erase(id.value);
+
+    auto& knowledge = (*this)[id.knowledge];
+    const int live = CellI::s_constructed - CellI::s_destructed;
+    EXPECT_THROW(addPrompt(header), const char*);
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+    EXPECT_EQ(&knowledge[id.size], &_0_);
+    EXPECT_FALSE(knowledge[id.rootNode].has(id.children));
 }
 
 TEST_F(ToolFinderTest, DISABLED_FindConversionToolsFrom_set_To_set_equal)
@@ -395,7 +592,7 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8);
 #endif
-    TestBase::createWorld([]() {
+    CellTest::createWorld([]() {
         World::Logger::createLogger("edge");
         World::Logger::createLogger("shapeCorners");
         World::Logger::createLogger("shapeRelations");
@@ -419,7 +616,7 @@ int main(int argc, char** argv)
     ::testing::InitGoogleTest(&argc, argv);
     int ret = RUN_ALL_TESTS();
     DEBUG(cells, "Constructed: {}, destructed: {}, live: {}", CellI::s_constructed, CellI::s_destructed, CellI::s_constructed - CellI::s_destructed);
-    TestBase::freeWorld();
+    CellTest::freeWorld();
 
     return ret;
 }
