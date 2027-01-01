@@ -1,13 +1,13 @@
-# Függvényhívás a `Call` művelettel
+# Calling a function with `Call`
 
-A `twice` függvény összeadja a bemenetét önmagával. Indítsd el a **Keretlépést**, majd nézd meg a **Veremgráfot**. A hívott függvény bemenete az új keretben 7.
+The `twice` function adds its input to itself. Click **Frame step**, then open the **Stack graph**. The new frame holds the input 7.
 
 <CellLab example="Call" />
 
-## Hol található a bemenet?
+## Finding the input
 
-Kövesd a `Function.stack → ListNode.value → StackFrame.input` útvonalat. A verem a program gráfjának része. A veremnézetben ugyanazokat a sejteket látod, amelyeket a **Sejtböngészőben** is megnyithatsz.
+Follow `Function.stack → ListNode.value → StackFrame.input`. The stack belongs to the program graph. You can inspect the same cells in the **Cell browser**.
 
-A dupla háromszög a végéig futtat. A `Call` eredménye 14. A visszatéréskor a hívó kerete kerül ismét a verem tetejére.
+The double triangle runs to completion. The result of the call is 14. On return, the caller's frame becomes the top of the stack again.
 
-Következő példa → [Rekurzió és faktoriális](./recursion.md)
+Next → [Recursion and factorial](./recursion.md)

@@ -1,17 +1,17 @@
-# Hogyan olvas ki egy értéket a `Get`?
+# How does `Get` read a value?
 
-Az InfoCellben egy él kulcsa és célja is egy-egy sejt. A példában a **csúcs1** objektum **érték** kulcsa az **1** számra mutat. Figyeld meg, melyik él jelenik meg a gráfon, amikor a `get1` kiolvassa ezt a számot.
+In InfoCell, the key and the target of an edge are both cells. In this example the **amount** key on **object1** points to the number **1**. Watch which edge appears when `get1` reads that number.
 
 <CellLab example="Get" />
 
-## Öt lépés a kiolvasásig
+## Five steps to a value
 
-1. Nyomd meg a **Lépés** gombot. A `Get` átadja a vezérlést a `cell` él céljának, az `objRef` sejtnek.
-2. Az `objRef` passzív `ConstVar`. A következő lépésben visszaadja a vezérlést.
-3. A `Get` most a `key` él céljára lép.
-4. A `kulcsRef` szintén passzív. A saját `value` éle már a kulcsot jelöli.
-5. A `Get` kiolvassa a célt. Megjelenik a `get1.value` él, és ugyanarra az 1-es sejtre mutat, mint a `csúcs1.érték`.
+1. Click **Step**. The `Get` cell passes control to `objRef`, the target of its `cell` edge.
+2. The passive `ConstVar` returns control to `Get`.
+3. The next step activates the target of the `key` edge.
+4. The passive `keyRef` returns control. Its own `value` already points to the key.
+5. The new `get1.value` edge points to the same number cell as `object1.amount`.
 
-A **Sejtböngészőben** nyisd meg a két célsejtet, és hasonlítsd össze az azonosítójukat. A környíllal újrakezdheted a példát.
+Open both targets in the **Cell browser** and compare their IDs. Use the circular arrow to reset the example.
 
-Következő példa → [Függvényhívás és verem](./call.md)
+Next → [Function calls and the stack](./call.md)

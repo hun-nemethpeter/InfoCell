@@ -6,7 +6,8 @@ const editLink = 'https://github.com/hun-nemethpeter/InfoCell/edit/master/docs/:
 export default defineConfig({
   base,
   title: 'InfoCell',
-  description: 'Az InfoCell C++ motorja lépésről lépésre, WebAssemblyvel.',
+  lang: 'en-US',
+  description: 'Run the InfoCell C++ engine step by step in WebAssembly.',
   head: [['link', { rel: 'icon', href: base + 'infocell.svg' }]],
   appearance: false,
   cleanUrls: false,
@@ -18,27 +19,27 @@ export default defineConfig({
   },
   locales: {
     root: {
-      label: 'Magyar', lang: 'hu-HU',
+      label: 'English', lang: 'en-US',
       themeConfig: {
         nav: [
           { text: 'Get', link: '/' },
           { text: 'Call', link: '/call' },
-          { text: 'Rekurzió', link: '/recursion' }
+          { text: 'Recursion', link: '/recursion' }
+        ],
+        editLink: { pattern: editLink, text: 'Edit this guide on GitHub' }
+      }
+    },
+    hu: {
+      label: 'Magyar', lang: 'hu-HU',
+      description: 'Az InfoCell C++ motorja lépésről lépésre, WebAssemblyvel.',
+      themeConfig: {
+        nav: [
+          { text: 'Get', link: '/hu/' },
+          { text: 'Call', link: '/hu/call' },
+          { text: 'Rekurzió', link: '/hu/recursion' }
         ],
         editLink: { pattern: editLink, text: 'A leírás szerkesztése a GitHubon' },
         langMenuLabel: 'Nyelv'
-      }
-    },
-    en: {
-      label: 'English', lang: 'en-US',
-      description: 'Run the InfoCell C++ engine step by step in WebAssembly.',
-      themeConfig: {
-        nav: [
-          { text: 'Get', link: '/en/' },
-          { text: 'Call', link: '/en/call' },
-          { text: 'Recursion', link: '/en/recursion' }
-        ],
-        editLink: { pattern: editLink, text: 'Edit this guide on GitHub' }
       }
     }
   }
