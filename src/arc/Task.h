@@ -44,7 +44,10 @@ class TaskSet
 {
 public:
     using Tasks = std::map<std::string, Task>;
+    explicit TaskSet(cells::World& w) : w(w) {}
     TaskSet(cells::World& w, const std::string& filePath);
+    void loadJson(const nlohmann::json& tasks);
+    void addSolutionsJson(const nlohmann::json& solutions);
     void addSolutions(const std::string& filePath);
 
     cells::World& w;

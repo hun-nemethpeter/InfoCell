@@ -57,14 +57,21 @@ Task::Task(cells::World& w, const std::string& id, const nlohmann::json& jsonTas
     }
     const nlohmann::json& jsonTestSet = jsonTask.at("test");
     m_tests.reserve(jsonTestSet.size());
-    m_cellTests.reserve(jsonTrainSet.size());
+    m_cellTests.reserve(jsonTestSet.size());
     int testExampleNumber = 1;
     for (const auto& testExample : jsonTestSet) {
-        m_tests.emplace_back(w, testExampleNumber++, to_string(testExample.at("input")));
+        if (testExample.contains("output")) {
+            m_tests.emplace_back(w, testExampleNumber++, to_string(testExample.at("input")), to_string(testExample.at("output")));
+        } else {
+            m_tests.emplace_back(w, testExampleNumber++, to_string(testExample.at("input")));
+        }
         GridPair& gridPair = m_tests.back();
         m_cellTests.emplace_back(w, m_cellExampleStruct);
         cells::Object& exampleObject = m_cellTests.back();
         exampleObject.set("input", gridPair.m_input);
+        if (gridPair.m_output) {
+            exampleObject.set("output", *gridPair.m_output);
+        }
         m_cellTestsList.add(exampleObject);
     }
 
@@ -75,7 +82,11 @@ Task::Task(cells::World& w, const std::string& id, const nlohmann::json& jsonTas
 TaskSet::TaskSet(cells::World& w, const std::string& filePath) :
     w(w)
 {
-    auto allTasks = json::parse(std::ifstream(filePath));
+    loadJson(json::parse(std::ifstream(filePath)));
+}
+
+void TaskSet::loadJson(const json& allTasks)
+{
     for (json::const_iterator it = allTasks.begin(); it != allTasks.end(); ++it) {
         m_tasks.emplace(std::piecewise_construct,
                         std::forward_as_tuple(it.key()),
@@ -85,7 +96,11 @@ TaskSet::TaskSet(cells::World& w, const std::string& filePath) :
 
 void TaskSet::addSolutions(const std::string& filePath)
 {
-    auto solutions = json::parse(std::ifstream(filePath));
+    addSolutionsJson(json::parse(std::ifstream(filePath)));
+}
+
+void TaskSet::addSolutionsJson(const json& solutions)
+{
     for (json::const_iterator it = solutions.begin(); it != solutions.end(); ++it) {
         const std::string& taskId = it.key();
 
@@ -97,11 +112,15 @@ void TaskSet::addSolutions(const std::string& filePath)
         Task& task = findIter->second;
         const nlohmann::json& jsonSolutionArray = it.value();
 
-        int index = 0;
+        if (!jsonSolutionArray.is_array() || jsonSolutionArray.size() != task.m_tests.size()) {
+            throw std::invalid_argument("Wrong number of test outputs: " + taskId);
+        }
+        size_t index = 0;
         for (const auto& testExample : jsonSolutionArray) {
             Task::GridPair& gridPair = task.m_tests[index];
             gridPair.m_outputGrid    = std::make_unique<native::Grid>(fmt::format("Test output {}", index));
-            gridPair.m_output        = std::make_unique<cells::arc::Grid>(w, gridPair.m_outputGrid->loadFromJsonArray(to_string(jsonSolutionArray[index])));
+            gridPair.m_output        = std::make_unique<cells::arc::Grid>(w, gridPair.m_outputGrid->loadFromJsonArray(to_string(testExample)));
+            task.m_cellTests[index].set("output", *gridPair.m_output);
             ++index;
         }
     }

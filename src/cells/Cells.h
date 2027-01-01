@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <iostream>
 #include <list>
 #include <map>
@@ -206,7 +207,7 @@ public:
         void operator()() override;
         CellI& operator[](CellI& key) override;
 
-        List& m_list;
+        CellI& m_valueType;
         CellI& m_value;
         Node* m_previous  = nullptr;
         Node* m_next      = nullptr;
@@ -471,13 +472,12 @@ public:
     CellI& operator[](CellI& key) override;
 
     int value() const;
-    void value(int newValue);
-    void increase();
+    void value(int) = delete;
 
 protected:
     void calculateDigits();
 
-    int m_value;
+    const int m_value;
     std::vector<Object*> m_digits;
     std::unique_ptr<List> m_digitsList;
 };
@@ -526,7 +526,10 @@ public:
 
     CellI* m_currentCell  = nullptr;
     CellI* m_previousCell = nullptr;
-    Number m_time;
+    struct Clock {
+        std::uint64_t ticks = 0;
+        std::uint64_t value() const { return ticks; }
+    } m_time;
 };
 
 } // namespace hybrid

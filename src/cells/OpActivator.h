@@ -1,3 +1,4 @@
+#pragma once
 #include "Cells.h"
 #include "World.h"
 
@@ -9,6 +10,10 @@ class OpActivator
 public:
     OpActivator(CellI& m_currentCell);
     void activate();
+    void step();
+    bool finished() const { return m_currentCell == &w.id.emptyObject; }
+    CellI& current() const { return *m_currentCell; }
+    CellI& previous() const { return *m_previousCell; }
 
 protected:
     void activateOpActivate();

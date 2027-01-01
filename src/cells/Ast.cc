@@ -649,7 +649,7 @@ Ast::Enum::Enum(World& w, const std::string& nameStr) :
 Ast::Enum& Ast::Enum::values(Base& value)
 {
     if (missing(w.id.values)) {
-        set(w.id.values, *new Map(w, w.std.Cell, w.std.ast.Base));
+        set(w.id.values, *new TrieMap(w, w.std.Cell, w.std.ast.Base));
     }
     values().add(value[w.id.name], value);
     value.set(w.id.enum_, *this);

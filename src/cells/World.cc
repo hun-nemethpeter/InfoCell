@@ -143,11 +143,13 @@ World::World(std::function<void()> loggerLevelInit) :
 
     arcLib().include(stdLib());
     m_arcCompiler->compile(arcLib());
+#ifndef INFOCELL_WEB
     stdLib().toolFinder().exploreSlotManipulations();
 
     stdLib().toolFinder().mergeTo(arcLib().toolFinder()); // TODO copy seems slow solution
     arcLib().toolFinder().exploreSlotManipulations(); // TODO this is waay too heavyweight
 
+#endif
     if (IS_LOG_ENABLED) {
         TRACE(compiledSymbols, "All compiled symbols:");
 
@@ -292,6 +294,10 @@ World::InitPhase World::initPhase()
     return m_initPhase;
 }
 
+#ifdef INFOCELL_WEB
+World::Logger::Logger(std::function<void()> init) { init(); }
+World::Logger::~Logger() = default;
+#else
 World::Logger::Logger(std::function<void()> loggerLevelInit)
 {
     registerLogger("cells");
@@ -337,5 +343,6 @@ std::shared_ptr<spdlog::logger> World::Logger::createLogger(const std::string& n
     return logger;
 }
 
+#endif
 } // namespace cells
 } // namespace infocell

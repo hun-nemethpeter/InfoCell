@@ -1,3 +1,4 @@
 .vs
+build-wasm/
 build/
 conan/

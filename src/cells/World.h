@@ -2,6 +2,7 @@
 #include <fmt/core.h>
 #include <functional>
 
+#include "CellRegistry.h"
 #include "Ast.h"
 #include "Op.h"
 #include "Cells.h"
@@ -100,6 +101,13 @@ public:
     World(std::function<void()> loggerLevelInit = []() {});
     ~World();
 
+#ifdef INFOCELL_GRAPH
+    // Must outlive all cell members, including the pools.
+    CellRegistry registry;
+    // Looking up a fresh templateId for every ListNode creates more ListNodes.
+    // Share resolved hybrid types for the lifetime of this World.
+    std::map<std::tuple<std::string, CellI*, CellI*>, CellI*> hybridTypes;
+#endif
     Logger logger;
     Pools pools;
     ID id;

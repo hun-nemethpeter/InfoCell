@@ -1758,6 +1758,8 @@ void StdLibAst::createMap()
         .memberOf(__type__("Container"))
         .members(
             member("list", ta_("listType")),
+            member("first", __type__("ListNode")),
+            member("last", __type__("ListNode")),
             member("index", "Index"),
             member("size", _(std.Number)));
 
@@ -1774,6 +1776,8 @@ void StdLibAst::createMap()
               .memberOf(__type__("Map"))
               .members(
                   member("list", ta_("listType")),
+                  member("first", __type__("ListNode")),
+                  member("last", __type__("ListNode")),
                   member("index", "Index"),
                   member("size", _(std.Number)));
 
@@ -1923,6 +1927,8 @@ void StdLibAst::createSet()
               .memberOf(_(std.Container))
               .members(
                   member("index", __type__("Index")),
+                  member("first", __type__("ListNode")),
+                  member("last", __type__("ListNode")),
                   member("size", "Number"));
 
     setStructT.addMethod("constructor")
@@ -2182,6 +2188,8 @@ void StdLibAst::createTrieMap()
         .memberOf(__type__("Container"))
         .members(
             member("list", ta_("listType")),
+            member("first", __type__("ListNode")),
+            member("last", __type__("ListNode")),
             member("rootNode", __type__("TrieMapNode")),
             member("size", _(std.Number)));
 
@@ -2198,6 +2206,8 @@ void StdLibAst::createTrieMap()
               .memberOf(_(std.Container), _(std.TrieMap))
               .members(
                   member("list", ta_("listType")),
+                  member("first", __type__("ListNode")),
+                  member("last", __type__("ListNode")),
                   member("rootNode", _(std.TrieMapNode)),
                   member("size", _(std.Number)));
 

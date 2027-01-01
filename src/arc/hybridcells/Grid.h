@@ -40,6 +40,7 @@ protected:
     Number& m_heightCell;
     std::vector<Pixel> m_pixels;
     std::unique_ptr<List> m_pixelsList;
+    std::vector<std::unique_ptr<List>> m_pixelContents;
     TrieMap m_pixelsMap;
 };
 

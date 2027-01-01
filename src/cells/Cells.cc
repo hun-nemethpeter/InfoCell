@@ -11,6 +11,42 @@
 namespace infocell {
 namespace cells {
 using InitPhase = World::InitPhase;
+#ifdef INFOCELL_GRAPH
+void CellRegistry::detach(CellI* op)
+{
+    auto it = cached.find(op);
+    if (it == cached.end()) return;
+    auto& set = readers.at(it->second);
+    set.erase(op);
+    if (set.empty()) readers.erase(it->second);
+    cached.erase(it);
+}
+
+void CellRegistry::cacheGet(CellI& op, CellI& value)
+{
+    detach(&op);
+    cached[&op] = &value;
+    readers[&value].insert(&op);
+}
+
+void CellRegistry::remove(CellI* cell)
+{
+    detach(cell);
+    auto references = readers.find(cell);
+    if (references != readers.end()) {
+        for (auto* op : references->second) {
+            auto& key = op->w.id.value;
+            if (op->has(key) && &op->get(key) == cell) op->erase(key);
+            cached.erase(op);
+        }
+        readers.erase(references);
+    }
+    auto it = ids.find(cell);
+    if (it == ids.end()) return;
+    cells[it->second] = nullptr;
+    ids.erase(it);
+}
+#endif
 #pragma region CellI
 // ============================================================================
 int CellI::s_constructed = 0;
@@ -19,12 +55,18 @@ int CellI::s_destructed  = 0;
 CellI::CellI(World& w) :
     w(w)
 {
+#ifdef INFOCELL_GRAPH
+    w.registry.add(this);
+#endif
     s_constructed += 1;
 }
 
 CellI::CellI(World& w, const std::string& label) :
     w(w), m_label(label)
 {
+#ifdef INFOCELL_GRAPH
+    w.registry.add(this);
+#endif
     s_constructed += 1;
 }
 
@@ -36,6 +78,9 @@ CellI::CellI(const CellI& rhs) :
 
 CellI::~CellI()
 {
+#ifdef INFOCELL_GRAPH
+    w.registry.remove(this);
+#endif
     s_destructed += 1;
 }
 
@@ -440,7 +485,9 @@ CellI& Object::getMethod(CellI& key)
 
 void Object::createStack(CellI& method)
 {
-    Object& inputIndex    = *new Object(w, w.std.Index, "StackFrame1.InputIndex");
+    CellI& inputIndex = method.has(w.id.parametersType)
+        ? static_cast<CellI&>(*new Object(w, method[w.id.parametersType], "StackFrame1.InputIndex"))
+        : static_cast<CellI&>(*new Index(w, "StackFrame1.InputIndex"));
     Object& stackFrame    = *new Object(w, w.std.StackFrame, "StackFrame1");
     Object& stackListNode0 = *new Object(w, w.std.ListNode, "StackListNode0");
     Object& stackListNode1 = *new Object(w, w.std.ListNode, "StackListNode1");
@@ -520,11 +567,41 @@ void Object::setFnParam(CellI& fn, Param param)
 }
 
 #pragma endregion
+// Inspecting the template name list must not allocate another name list
+// for each node it contains. Some internal lists have no compiled specialization.
+static CellI& containerType(World& w, const char* name, CellI& fallback, CellI& value, CellI* key = nullptr)
+{
+#ifdef INFOCELL_GRAPH
+    auto& cached = w.hybridTypes[{name, &value, key}];
+    if (cached) return *cached;
+#endif
+    CellI& typeId = key ? w.templateId(name, w.id.keyType, *key, w.id.valueType, value)
+                        : w.templateId(name, w.id.valueType, value);
+#ifdef INFOCELL_GRAPH
+    if (w.initPhase() == InitPhase::FullyConstructed) {
+        auto& types = w.stdLib().structs();
+        cached = types.hasKey(typeId) ? &types.getValue(typeId) : &fallback;
+        // Set has no non-template built-in type. Describe unspecialized sets
+        // explicitly, otherwise the Cell fallback would hide all their edges.
+        if (cached == &w.std.Cell && std::string_view(name) == "std::Set") {
+            auto& schema = *new Struct(w, "Set<valueType=" + value.label() + ">");
+            cached = &schema;
+            schema.addMember(w.id.index, w.op.member(w.id.index, w.std.Index));
+            schema.addMember(w.id.size, w.op.member(w.id.size, w.std.Number));
+            schema.addMember(w.id.first, w.op.member(w.id.first, w.std.ListNode));
+            schema.addMember(w.id.last, w.op.member(w.id.last, w.std.ListNode));
+        }
+        return *cached;
+    }
+#endif
+    return w.getStruct(typeId);
+}
+
 #pragma region List::Node
 // ============================================================================
 List::Node::Node(World& w, List& list, CellI& value) :
     CellI(w),
-    m_list(list),
+    m_valueType(list.m_valueType),
     m_value(value)
 {
 }
@@ -573,7 +650,7 @@ CellI& List::Node::operator[](CellI& key)
             return w.std.List;
         }
         if (!m_selfType) {
-            m_selfType = &w.getStruct(w.templateId("std::ListNode", w.id.valueType, m_list.m_valueType));
+            m_selfType = &containerType(w, "std::ListNode", w.std.ListNode, m_valueType);
         }
         return *m_selfType;
     }
@@ -638,7 +715,7 @@ CellI& List::operator[](CellI& key)
 {
     if (&key == &w.id.__type__) {
         if (!m_selfType) {
-            m_selfType = &w.getStruct(w.templateId("std::List", w.id.valueType, m_valueType));
+            m_selfType = &containerType(w, "std::List", w.std.List, m_valueType);
         }
         return *m_selfType;
     }
@@ -729,6 +806,8 @@ void List::clear()
         delete node;
         node = nextNode;
     }
+    m_firstNode = m_lastNode = nullptr;
+    m_size = 0;
 }
 
 #pragma endregion
@@ -867,6 +946,10 @@ void Index::set(CellI& key, CellI& value)
     if (&key == &w.id.__type__) {
         throw "The type key can not be changed!";
     }
+    if (!m_members.contains(&key)) {
+        insert(key, value);
+        return;
+    }
     m_members[&key] = &value;
 }
 
@@ -986,10 +1069,10 @@ CellI& Map::operator[](CellI& key)
 {
     if (&key == &w.id.__type__) {
         if (!m_selfType) {
-            if (&m_keyType == &w.std.Struct && &m_keyType == &w.std.Struct) {
+            if (&m_keyType == &w.std.Struct && &m_valueType == &w.std.Struct) {
                 m_selfType = &w.std.Map_Struct_Struct;
             } else {
-                m_selfType = &w.getStruct(w.templateId("std::Map", w.id.keyType, m_keyType, w.id.valueType, m_valueType));
+                m_selfType = &containerType(w, "std::Map", w.std.Map, m_valueType, &m_keyType);
             }
         }
         return *m_selfType;
@@ -1061,6 +1144,7 @@ void Map::remove(CellI& key)
     CellI* kvPairPtr = &(*node)[w.id.value];
     m_list.remove(node);
     m_index.erase(key);
+    delete node;
     delete kvPairPtr;
     --m_size;
 }
@@ -1094,7 +1178,7 @@ bool TrieMap::has(CellI& key)
     if (&key == &w.id.list) {
         return true;
     }
-    if (&key == &w.id.index) {
+    if (&key == &w.id.rootNode) {
         return true;
     }
     if (&key == &w.id.size) {
@@ -1129,7 +1213,7 @@ CellI& TrieMap::operator[](CellI& key)
 {
     if (&key == &w.id.__type__) {
         if (!m_selfType) {
-            m_selfType = &w.getStruct(w.templateId("std::TrieMap", w.id.keyType, m_keyType, w.id.valueType, m_valueType));
+            m_selfType = &containerType(w, "std::TrieMap", w.std.TrieMap, m_valueType, &m_keyType);
         }
         return *m_selfType;
     }
@@ -1440,7 +1524,7 @@ CellI& Set::operator[](CellI& key)
 {
     if (&key == &w.id.__type__) {
         if (!m_selfType) {
-            m_selfType = &w.getStruct(w.templateId("std::Set", w.id.valueType, m_valueType));
+            m_selfType = &containerType(w, "std::Set", w.std.Cell, m_valueType);
         }
         return *m_selfType;
     }
@@ -1564,25 +1648,13 @@ int Number::value() const
     return m_value;
 }
 
-void Number::value(int newValue)
-{
-    m_value = newValue;
-    m_digitsList.reset();
-}
-
-void Number::increase()
-{
-    ++m_value;
-    m_digitsList.reset();
-}
-
 void Number::calculateDigits()
 {
     if (m_value == 0) {
         m_digits.push_back(&w.std.Digit.from(0));
         return;
     }
-    int value = m_value;
+    auto value = m_value < 0 ? -std::int64_t(m_value) : std::int64_t(m_value);
     while (value) {
         m_digits.push_back(&w.std.Digit.from(value % 10));
         value /= 10;
@@ -1600,6 +1672,7 @@ String::String(World& w, const std::string& str) :
 
 bool String::has(CellI& key)
 {
+    if (&key == &w.id.size) return true;
     calculateCharacters();
 
     if (&key == &w.id.__type__ || &key == &w.id.value) {
@@ -1660,7 +1733,7 @@ const std::string& String::value() const
 
 void String::calculateCharacters()
 {
-    if (!m_characters.empty()) {
+    if (m_charactersList) {
         return;
     }
     utf8::iterator<const char*> valueIt(m_value.data(), m_value.data(), m_value.data() + m_value.size());
@@ -1673,14 +1746,15 @@ void String::calculateCharacters()
         m_characters.push_back(&w.pools.chars.get(unicodeValue));
     }
 
-    m_charactersList.reset(new List(w, m_characters, label()));
+    m_charactersList = std::make_unique<List>(w, w.std.Char, label());
+    for (auto* character : m_characters) m_charactersList->add(*character);
 }
 #pragma endregion
 namespace hybrid {
 
 // ============================================================================
 ActivationPointer::ActivationPointer(World& w) :
-    CellI(w), m_time(w)
+    CellI(w)
 {
 }
 

@@ -1,0 +1,64 @@
+#engineBar,.browserHead,.importRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#engineBar{min-height:43px;flex-shrink:0;flex-wrap:nowrap;border-bottom:1px solid var(--line);padding:5px 13px;background:white;overflow-x:auto}
+#engineText,.browserHead small,.entity small,#arcCount{font-size:.8rem;color:var(--dim);font-variant-numeric:tabular-nums}
+#engineLight{background:#ee9634;flex:none;width:8px;height:8px;border-radius:100%;margin-left:3px}
+#engineLight.ok{background:#0baa81;box-shadow:0 0 0 3px #def8ef}
+#engineLight.bad{background:#dc3854}
+#engineLight.busy{animation:work 1.2s ease-in-out infinite alternate}
+@keyframes work{to{opacity:.3}}
+#engineBar button,.browserHead button,#prior,.importRow button,.liveLink{height:31px;font-size:.81rem;padding:0 10px;gap:7px;flex-shrink:0}
+#engineBar button{background:#f0f5ff;color:#254d9e}
+#engineBar button:hover{background:#dce7ff}
+#engineBar #arcOpen{background:#f1edfc;color:#5a40a6}
+.arcIcon{height:6px;width:6px;background:#2266f2;border-radius:1px;box-shadow:7px 0 #f74c58,0 7px #26ad88,7px 7px #ffb526;margin:0 8px 7px 0}
+.liveLink{width:100%;margin:12px 0 0;color:var(--blue)}
+dialog:has(#explorer){width:min(1060px,95vw)}
+dialog:has(#arcPanel){width:min(785px,95vw)}
+#explorer .browserHead{justify-content:space-between;font-size:.91rem}
+.browserGrid{display:grid;grid-template-columns:minmax(210px,31%) minmax(0,1fr);gap:22px;height:min(63dvh,670px);margin-top:14px}
+.listCol,.detailCol{display:flex;flex-direction:column;min-width:0;min-height:0;gap:8px}
+.detailCol{border-left:1px solid var(--line);padding-left:20px}
+#prior{align-self:start;flex-shrink:0}
+#cellList,#cellDetail{overflow:auto;overscroll-behavior:contain;flex:1;min-height:0;scrollbar-width:thin}
+#cellList button{width:100%;height:auto;min-height:52px;padding:8px 10px;display:grid;grid-template-columns:minmax(0,1fr);gap:2px;text-align:left;justify-items:start}
+#cellList button.picked,#cellList button:hover{background:var(--pale);color:var(--blue)}
+#cellList button small,#cellList button strong{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cellList small,.jump small,.items small{font-weight:500;color:var(--dim);font-size:.72rem}
+#cellDetail{padding:4px 8px 14px 0;overflow-wrap:anywhere}
+.entity h2{margin:5px 0}
+.jump{max-width:100%;height:auto;min-height:28px;display:inline-flex;flex-wrap:wrap;padding:5px 7px;gap:5px;color:#2453ba;text-align:left;overflow-wrap:anywhere;white-space:normal;justify-content:start;font:600 .85rem var(--mono)}
+.memberList>div,.items>div{border-bottom:1px solid var(--line);padding:5px 0}
+.memberList>div{display:grid;align-items:center;grid-template-columns:minmax(0,43%) 22px minmax(0,1fr)}
+.memberList>div span{color:#8f9db3}
+.previewBox{background:#f4f7fc;padding:14px;border:1px solid #e6ecf6;border-radius:12px;margin:12px 0 20px;font-size:.9rem}
+.prop{margin:4px 6px 1px 0;display:inline-block;background:white;border-radius:6px;padding:2px 6px;color:#455777;max-width:100%}
+.scalar{font-size:1.55rem}
+.formula,#stability,#arcMsg{font-size:.85rem;line-height:1.45;color:#486289;overflow-wrap:anywhere;margin:8px 0}
+#arcPanel .importRow,#taskSelect{margin:0 0 12px}
+#arcPanel h3{margin:18px 0 7px}
+#arcBody .browserHead{justify-content:space-between;color:var(--dim);font-size:.87rem}
+.arcPair{display:flex;align-items:center;padding:12px 8px;border:1px solid var(--line);border-radius:11px;margin:9px 0}
+.arcPair>.jump{max-width:94px}
+.pair{display:flex;align-items:center;justify-content:space-evenly;gap:10px;flex:1;min-width:0;color:var(--dim)}
+.gridCard,.gridEmpty{min-width:0;flex:1;text-align:center}
+.gridEmpty{font-size:.85rem}
+.pixels{display:grid;width:100%;margin:5px auto;gap:1px;background:#53617b;border:2px solid #435069}
+.pixels button{height:auto;min-width:0;min-height:0;width:100%;aspect-ratio:1;border-radius:0;padding:0}
+.pixels button:hover{box-shadow:inset 0 0 0 2px white}
+.swatch{display:inline-block;width:25px;height:25px;border:1px solid #bbb;vertical-align:middle;border-radius:4px}
+@container(max-width:520px){#engineBar{padding:4px 7px;gap:5px;min-height:38px}#engineBar button{font-size:.75rem;padding:0 6px}#engineText{font-size:.71rem;max-width:110px}}
+@media(max-width:680px){
+ dialog:has(#explorer) .scroll,dialog:has(#arcPanel) .scroll{padding:10px}
+ .browserGrid{display:flex;flex-direction:column;gap:9px;height:auto}
+ .listCol{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ #cellList,.listCol .browserHead{grid-column:span 2}
+ #cellList{display:flex;max-height:62px;overflow-x:auto}
+ #cellList button{min-width:134px;max-width:160px}
+ .detailCol{padding:6px 0 0;border-left:0;border-top:1px solid var(--line)}
+ #cellDetail{max-height:40dvh}
+ .arcPair{flex-direction:column}.pair{width:100%}
+ #arcPanel .importRow{gap:4px}.importRow button{font-size:.76rem;padding:0 6px}
+}
+.testOutput{flex:1;min-width:0;text-align:center}
+.testOutput summary{font-weight:600;cursor:pointer;font-size:.86rem;color:var(--blue);padding:7px;background:var(--pale);border-radius:8px;margin:auto;width:fit-content}
+.testOutput[open] summary{font-size:.77rem;padding:4px 7px}

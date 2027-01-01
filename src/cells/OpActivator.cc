@@ -15,82 +15,84 @@ OpActivator::OpActivator(CellI& currentCell) :
 void OpActivator::activate()
 {
     resetIndent();
-    int tick = 0;
-    do {
-        CellI& self    = *m_currentCell;
-        CellI& type    = self.__type__();
-        m_currentState = &self[id.state];
+    while (!finished()) step();
+}
 
-        if (&type == &std.op.Activate) {
-            activateOpActivate();
-        } else if (&type == &std.op.Add) {
-            activateOpAdd();
-        } else if (&type == &std.op.And) {
-            activateOpAnd();
-        } else if (&type == &std.op.Block) {
-            activateOpBlock();
-        } else if (&type == &w.std.op.Call) {
-            activateOpCall();
-        } else if (&type == &w.std.op.Delete) {
-            activateOpDelete();
-        } else if (&type == &w.std.op.Divide) {
-            activateOpDivide();
-        } else if (&type == &w.std.op.Do) {
-            activateOpDo();
-        } else if (&type == &w.std.op.Equal) {
-            activateOpEqual();
-        } else if (&type == &w.std.op.Erase) {
-            activateOpErase();
-        } else if (&type == &w.std.op.Function) {
-            activateOpFunction();
-        } else if (&type == &w.std.op.Get) {
-            activateOpGet();
-        } else if (&type == &w.std.op.GreaterThan) {
-            activateOpGreaterThan();
-        } else if (&type == &w.std.op.GreaterThanOrEqual) {
-            activateOpGreaterThanOrEqual();
-        } else if (&type == &w.std.op.Has) {
-            activateOpHas();
-        } else if (&type == &w.std.op.If) {
-            activateOpIf();
-        } else if (&type == &w.std.op.LessThan) {
-            activateOpLessThan();
-        } else if (&type == &w.std.op.LessThanOrEqual) {
-            activateOpLessThanOrEqual();
-        } else if (&type == &w.std.op.Missing) {
-            activateOpMissing();
-        } else if (&type == &w.std.op.Multiply) {
-            activateOpMultiply();
-        } else if (&type == &w.std.op.New) {
-            activateOpNew();
-        } else if (&type == &w.std.op.Not) {
-            activateOpNot();
-        } else if (&type == &w.std.op.NotEqual) {
-            activateOpNotEqual();
-        } else if (&type == &w.std.op.NotSame) {
-            activateOpNotSame();
-        } else if (&type == &w.std.op.Or) {
-            activateOpOr();
-        } else if (&type == &w.std.op.Return) {
-            activateOpReturn();
-        } else if (&type == &w.std.op.Same) {
-            activateOpSame();
-        } else if (&type == &w.std.op.Set) {
-            activateOpSet();
-        } else if (&type == &w.std.op.Subtract) {
-            activateOpSubtract();
-        } else if (&type == &w.std.op.While) {
-            activateOpWhile();
-        } else {
-            // assuming it is a datacell, so do nothing
-            std::swap(m_currentCell, m_previousCell);
-        }
+void OpActivator::step()
+{
+    if (finished()) return;
+    CellI& self    = *m_currentCell;
+    CellI& type    = self.__type__();
+    m_currentState = self.has(id.state) ? &self[id.state] : &std.op.State.ready;
 
-        w.ap.m_currentCell  = m_currentCell;
-        w.ap.m_previousCell = m_previousCell;
-        ++tick;
-    } while (m_currentCell != &w.id.emptyObject);
-    w.ap.m_time.value(w.ap.m_time.value() + tick);
+    if (&type == &std.op.Activate) {
+        activateOpActivate();
+    } else if (&type == &std.op.Add) {
+        activateOpAdd();
+    } else if (&type == &std.op.And) {
+        activateOpAnd();
+    } else if (&type == &std.op.Block) {
+        activateOpBlock();
+    } else if (&type == &w.std.op.Call) {
+        activateOpCall();
+    } else if (&type == &w.std.op.Delete) {
+        activateOpDelete();
+    } else if (&type == &w.std.op.Divide) {
+        activateOpDivide();
+    } else if (&type == &w.std.op.Do) {
+        activateOpDo();
+    } else if (&type == &w.std.op.Equal) {
+        activateOpEqual();
+    } else if (&type == &w.std.op.Erase) {
+        activateOpErase();
+    } else if (&type == &w.std.op.Function) {
+        activateOpFunction();
+    } else if (&type == &w.std.op.Get) {
+        activateOpGet();
+    } else if (&type == &w.std.op.GreaterThan) {
+        activateOpGreaterThan();
+    } else if (&type == &w.std.op.GreaterThanOrEqual) {
+        activateOpGreaterThanOrEqual();
+    } else if (&type == &w.std.op.Has) {
+        activateOpHas();
+    } else if (&type == &w.std.op.If) {
+        activateOpIf();
+    } else if (&type == &w.std.op.LessThan) {
+        activateOpLessThan();
+    } else if (&type == &w.std.op.LessThanOrEqual) {
+        activateOpLessThanOrEqual();
+    } else if (&type == &w.std.op.Missing) {
+        activateOpMissing();
+    } else if (&type == &w.std.op.Multiply) {
+        activateOpMultiply();
+    } else if (&type == &w.std.op.New) {
+        activateOpNew();
+    } else if (&type == &w.std.op.Not) {
+        activateOpNot();
+    } else if (&type == &w.std.op.NotEqual) {
+        activateOpNotEqual();
+    } else if (&type == &w.std.op.NotSame) {
+        activateOpNotSame();
+    } else if (&type == &w.std.op.Or) {
+        activateOpOr();
+    } else if (&type == &w.std.op.Return) {
+        activateOpReturn();
+    } else if (&type == &w.std.op.Same) {
+        activateOpSame();
+    } else if (&type == &w.std.op.Set) {
+        activateOpSet();
+    } else if (&type == &w.std.op.Subtract) {
+        activateOpSubtract();
+    } else if (&type == &w.std.op.While) {
+        activateOpWhile();
+    } else {
+        // assuming it is a datacell, so do nothing
+        std::swap(m_currentCell, m_previousCell);
+    }
+
+    w.ap.m_currentCell  = m_currentCell;
+    w.ap.m_previousCell = m_previousCell;
+    ++w.ap.m_time.ticks;
 }
 
 void OpActivator::printIndent()
@@ -246,11 +248,11 @@ void OpActivator::activateOpCall()
     } else if (m_currentState == &state.activateParameters) {
         CellI* paramNodePtr = nullptr;
         CellI& parametersType = self[w.id.parameters].__type__();
-        bool parametersIsAMap = parametersType.has(id.fullyQualifiedName);
+        bool parametersIsAMap = dynamic_cast<Map*>(&self[id.parameters]) || parametersType.has(id.fullyQualifiedName);
         if (parametersIsAMap) {
             if (self.missing(w.id.currentParam)) {
                 CellI& paramList = self[w.id.parameters][w.id.list];
-                paramNodePtr     = &paramList[w.id.first];
+                paramNodePtr     = paramList.has(id.first) ? &paramList[id.first] : nullptr;
             } else {
                 CellI& paramNode = self[w.id.currentParam];
                 if (paramNode.has(w.id.next)) {
@@ -270,7 +272,7 @@ void OpActivator::activateOpCall()
         } else {
             if (self.missing(w.id.currentParam)) {
                 CellI& paramList = self[w.id.parameters].__type__()[id.members][w.id.list];
-                paramNodePtr     = &paramList[w.id.first];
+                paramNodePtr     = paramList.has(id.first) ? &paramList[id.first] : nullptr;
             } else {
                 CellI& paramNode = self[w.id.currentParam];
                 if (paramNode.has(w.id.next)) {
@@ -295,10 +297,10 @@ void OpActivator::activateOpCall()
 
         CellI* methodPtr = nullptr;
         if (&methodName.__type__() == &w.std.String) {
-            auto& parametersMap = static_cast<Map&>(self[w.id.parameters]);
+            auto& parametersMap = dynamic_cast<Map&>(self[w.id.parameters]);
             auto& selfSlot      = parametersMap.getValue(id.self);
             CellI& inputSelf    = selfSlot[w.id.value];
-            auto& methodsMap    = static_cast<Map&>(inputSelf[w.id.__type__][w.id.methods]);
+            auto& methodsMap    = dynamic_cast<Map&>(inputSelf[w.id.__type__][w.id.methods]);
             methodPtr           = &methodsMap.getValue(methodName);
             // printIndent();
             // std::cout << "inputSelf type: " << inputSelf[w.id.__type__].label() << std::endl;
@@ -310,10 +312,13 @@ void OpActivator::activateOpCall()
         CellI& stackFrame = *new Object(w, w.std.StackFrame);
         stackFrame.set(w.id.method, method);
 
-        CellI& inputIndex = *new Object(w, w.std.Index);
+        // The compiler already describes every parameter, including self.
+        CellI& inputIndex = method.has(id.parametersType)
+            ? static_cast<CellI&>(*new Object(w, method[id.parametersType]))
+            : static_cast<CellI&>(*new Index(w));
         if (self.has(w.id.parameters)) {
             CellI& parametersType = self[w.id.parameters].__type__();
-            bool parametersIsAMap = parametersType.has(id.fullyQualifiedName);
+            bool parametersIsAMap = dynamic_cast<Map*>(&self[id.parameters]) || parametersType.has(id.fullyQualifiedName);
             if (parametersIsAMap) {
                 for (CellI& parameter : self[w.id.parameters]) {
                     inputIndex.set(parameter[w.id.key], parameter[w.id.value][w.id.value]);
@@ -375,10 +380,10 @@ void OpActivator::activateOpCall()
         CellI& methodName = self[w.id.method][w.id.value];
         CellI* methodPtr = nullptr;
         if (&methodName.__type__() == &w.std.String) {
-            auto& parametersMap = static_cast<Map&>(self[w.id.parameters]);
+            auto& parametersMap = dynamic_cast<Map&>(self[w.id.parameters]);
             auto& selfSlot      = parametersMap.getValue(id.self);
             CellI& inputSelf    = selfSlot[w.id.value];
-            auto& methodsMap    = static_cast<Map&>(inputSelf[w.id.__type__][w.id.methods]);
+            auto& methodsMap    = dynamic_cast<Map&>(inputSelf[w.id.__type__][w.id.methods]);
             methodPtr           = &methodsMap.getValue(methodName);
             // TODO: cache the method obj
         } else {
@@ -622,6 +627,9 @@ void OpActivator::activateOpGet()
         CellI& key  = self[w.id.key][w.id.value];
 
         self.set(w.id.value, cell[key]);
+#ifdef INFOCELL_GRAPH
+        w.registry.cacheGet(self, self[id.value]);
+#endif
         self.set(w.id.state, state.ready);
         m_previousCell = m_currentCell;
         m_currentCell  = &self[w.id.previous];

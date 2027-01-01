@@ -21,7 +21,7 @@ Grid::Grid(World& w, nativearc::Grid& grid) :
     m_heightCell(w.pools.numbers.get(m_height)),
     m_pixelsMap(w, w.std.Cell, w.arc.Pixel, "PixelsMap")
 {
-    static std::array<CellI*, 10> arcColorEnumValues = {
+    const std::array<CellI*, 10> arcColorEnumValues = {
         &w.arc.Color.black,
         &w.arc.Color.blue,
         &w.arc.Color.red,
@@ -45,7 +45,7 @@ Grid::Grid(World& w, nativearc::Grid& grid) :
     for (const infocell::arc::Color& color : grid.pixels()) {
         CellI& arcColorEnumValue = *arcColorEnumValues[(int)color.id()];
         m_pixels.emplace_back(w, x, y, arcColorEnumValue, *this);
-        List pixelContent(w, w.arc.Pixel);
+        auto& pixelContent = *m_pixelContents.emplace_back(std::make_unique<List>(w, w.std.Number));
         pixelContent.add(w.pools.numbers.get(x));
         pixelContent.add(w.pools.numbers.get(y));
         m_pixelsMap.add(pixelContent, arcColorEnumValue);

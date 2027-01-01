@@ -119,7 +119,12 @@ ArcLibAst::ArcLibAst(World& w, Ast::Scope& scope) :
         = scope.add<Struct>("Pixel")
               .members(
                   member("x", "std::Number"),
-                  member("y", "std::Number"));
+                  member("y", "std::Number"),
+                  member("color", "Color"),
+                  member("left", "Pixel"),
+                  member("right", "Pixel"),
+                  member("up", "Pixel"),
+                  member("down", "Pixel"));
 
     pixelStruct.addMethod("constructor")
         .parameters(

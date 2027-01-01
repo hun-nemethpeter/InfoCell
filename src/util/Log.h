@@ -1,3 +1,12 @@
+#ifdef INFOCELL_WEB
+#include <fmt/format.h>
+#define IS_LOG_ENABLED false
+#define TRACE(...) ((void)0)
+#define DEBUG(...) ((void)0)
+#define INFO(...) ((void)0)
+#define WARN(...) ((void)0)
+#define ERROR(category, ...) throw fmt::format(__VA_ARGS__)
+#else
 #define IS_LOG_ENABLED (SPDLOG_ACTIVE_LEVEL != SPDLOG_LEVEL_OFF)
 
 #pragma execution_character_set("utf-8")
@@ -19,3 +28,5 @@
 
 #define ERROR(category, ...) INFOCELLS_ERROR_STATEMENT(category, __VA_ARGS__)
 //#define ERROR(category, msg, ...) SPDLOG_LOGGER_ERROR(spdlog::get(#category), msg, __VA_ARGS__)
+
+#endif
