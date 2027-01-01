@@ -28,5 +28,5 @@ if(EMSCRIPTEN)
   target_compile_options(core PUBLIC -fexceptions)
   target_link_options(infocell PRIVATE -fexceptions -lembind -sMODULARIZE=1 -sEXPORT_NAME=createInfoCell
     -sENVIRONMENT=worker,node -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sINITIAL_MEMORY=67108864
-    -sMAXIMUM_MEMORY=2147483648 -sFILESYSTEM=0)
+    -sMAXIMUM_MEMORY=2147483648 -sFILESYSTEM=0 -sINCOMING_MODULE_JS_API=wasmBinary,print)
 endif()
