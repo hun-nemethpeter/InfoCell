@@ -2012,9 +2012,34 @@ for X = [1, 2, 3, 4] in set1;
 the search part is just
 
 ```
-for (X in set1) { // this is the for loop header, here the X filled by the truth table
-   set2.cotains(X) == true;           // this is the for loop body, here we can use the X value
+for (X in set1) {            // this is the for loop header, here the X filled by the truth table
+   set2.cotains(X) == true;  // this is the for loop body, here we can use the X value
 }
 ```
 
 Serializing this list maybe need a new `op next` op cell or something like that. Probably the the first value can remain `op value`.
+
+2027-01-01
+==========
+
+Looks like the concept works, but...We need a local variable handling part for ToolFinder, so we need a stack ...But we already have a stack thing in the `Compiler` maybe we should use that.
+The problem I started implementing the ToolFinder in C++ to iterate faster. But now it is a problem as a I can't reuse the parts from the Compiler.
+What I doing in `ToolFinder` is a shadow compilation of the already compiled `prompt` and `description` structures to
+
+- in `ToolFinder::serialize*` to List::add commands
+- in `ToolFinder::add*` to TrieMap::add commands
+- in `ToolFinder::find*` to TrieMap node check and capture commands (see `ToolFinder::checkConst*`)
+
+But I can do those commands with regular InfoCells instead of those `SolverStateNode` nodes. This thing is already looks like a shitty InfoCell compiler and InfoCell OP node emulator.
+So I need to eliminate these.
+
+What I really need is a Compiler hook, similar to
+
+```
+template <typename Transform>
+static Ast::For& transformFor(CellI& source, Transform transform)
+```
+
+where I just provide the transform function to the Compiler.
+
+I started experimenting with Codex and I started vibe coding a Visual InfoCell Studio thing. Maybe I will write a blog post about it soon.

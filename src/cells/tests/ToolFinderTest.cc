@@ -89,40 +89,30 @@ public:
             int i = 0;
             for (auto& pairKV : examplePairs) {
                 CellI& from = pairKV[id.key];
-                for (auto& itemKV : from) {
-                    auto& key = itemKV[id.key];
-                    addValue(m_fromAsts, from, key, i++);
-                }
+                fillWithContainerValues(m_fromAsts, from);
 
                 CellI& to = pairKV[id.value];
-                for (auto& itemKV : to) {
-                    auto& key = itemKV[id.key];
-                    addValue(m_toAsts, to, key, i++);
-                }
+                fillWithContainerValues(m_toAsts, to);
             }
             for (auto& pairKV : testPairs) {
                 // only the input is known in case of test pairs
                 CellI& from = pairKV[id.key];
-                for (auto& itemKV : from) {
-                    auto& key = itemKV[id.key];
-                    addValue(m_fromAsts, from, key, i++);
-                }
+                fillWithContainerValues(m_fromAsts, from);
             }
             compile(m_fromAsts);
             compile(m_toAsts);
         }
 
-        void addValue(std::vector<Base*>& asts, CellI& set, CellI& value, int pos)
+        void fillWithContainerValues(std::vector<Base*>& asts, CellI& container)
         {
-            Base& astContains = equal(call(_(set), "contains")(id.value, _(value)), true_());
-            asts.push_back(&astContains);
-            CellI& astIterator  = call(_(set), "iterator");
-            CellI& astFirstNode = call(astIterator, "goToFirstNode");
-            CellI* astNextNode  = &astFirstNode;
-            for (int i = 0; i < pos; ++i) {
-                astNextNode = &call(*astNextNode, "goToNextNode");
+            auto& defaults = *new List(w, w.std.Cell);
+            for (auto& itemKV : container) {
+                auto& key = itemKV[id.key];
+                defaults.add(w.ast._(key));
+                asts.push_back(&equal(call(_(container), "contains")(id.value, _(key)), true_()));
             }
-            asts.push_back(&equal(call(*astNextNode, "getCurrentNodeValue"), _(value)));
+            Object& x = *new Object(w, std.Number, "X");
+            asts.push_back(&w.ast.for_(w.ast.unknown_(x), defaults).in(_(container)));
         }
 
         void compile(std::vector<Base*>& asts)
@@ -143,6 +133,31 @@ public:
 };
 
 } // namespace infocell
+
+TEST_F(ToolFinderTest, Serialize_ForLoopHeaderWithDefaultValues)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    Object x(w, std.Number, "X");
+    CellI* defaultValues[] = { &_3_, &_1_, &_4_, &_2_ };
+    auto& defaults         = *new List(w, w.std.Cell);
+    for (auto* value : defaultValues) {
+        defaults.add(w.ast._(*value));
+    }
+
+    auto& header = compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(x), defaults).in(w.ast._(container)));
+    ASSERT_FALSE(header.has(id.statement));
+    List& serialized  = serializeEffect(header);
+    List& expectedIds = w.list(id.op, id.type, std.ast.For, id.container, container,
+                               id.variable, id.op, id.value, _3_, id.op, id.next, _1_,
+                               id.op, id.next, _4_, id.op, id.next, _2_);
+    ASSERT_EQ(serialized.size(), expectedIds.size());
+    auto token = serialized.begin();
+    for (auto& expectedId : expectedIds) {
+        EXPECT_EQ(&*token, &expectedId);
+        ++token;
+    }
+}
 
 TEST_F(ToolFinderTest, FindConversionToolsFrom_set_To_set_equal)
 {

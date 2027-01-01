@@ -147,7 +147,8 @@ public:
         {
             and_,
             or_,
-            for_,
+            forHead,
+            forBody,
             push
         };
 
@@ -173,6 +174,8 @@ public:
         SolverStateNode(SolverState& state, SolverPointer solverPointer, Node* nodePtr);
         SolverStateNode(SolverState& state, SolverPointer solverPointer, Node* nodePtr, SolverStateNode& parent);
 
+        bool checkConstValue(Node*& node, CellI& value);
+        bool checkConstKeyValue(Node*& node, CellI& key, CellI& value);
         void checkKey(CellI& key);
         void checkAndCaptureValue(CellI& key, CellI& value);
         void checkKeyValue(CellI& key, CellI& value);
@@ -181,7 +184,7 @@ public:
         void syncMatchState(const SolverStateNode& other);
         SolverStateNode& addNext(SolverStateNode*& solverNodePtr);
         SolverStateNode& addChild();
-        void addForLoopContainer();
+        void initForLoopDefaultValues(CellI& currentCell);
         void addForLoopBody(SolverStateNode& forLoop);
         SolverStateNode* step();
         SolverPointer& pointer();
@@ -254,6 +257,7 @@ protected:
     void addValue(Node*& node, CellI& value);
     void addKeyWithConstValue(Node*& node, CellI& key, CellI& value);
     void addKeyWithParamValue(Node*& node, CellI& key, CellI& value, ParamValueKind& paramValueKind);
+    void addKeyWithParamValue(Node*& node, CellI& key, List& values);
     bool checkConstValue(Node*& node, CellI& value);
     bool checkConstKeyValue(Node*& node, CellI& key, CellI& value);
     virtual List& createBuilder(CellI& tool, Map& memberIds, bool hasReturnInEffect);

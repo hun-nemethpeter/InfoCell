@@ -239,6 +239,17 @@ void ToolFinder::serializeKeyWithParamValue(List& result, CellI& key, CellI& val
     }
 }
 
+static CellI& forDefaultValue(CellI& item)
+{
+    auto& w = item.w;
+    if (&item.__type__() == &w.std.op.ConstVar) {
+        return item[w.id.value];
+    }
+    panic("Not a const value in the default value list!");
+
+    return item;
+}
+
 // ============================================================================
 List& ToolFinder::serializeEffect(CellI& effect)
 {
@@ -276,6 +287,21 @@ List& ToolFinder::serializeEffect(CellI& effect)
             ret.add(id.op);
             ret.add(id.push);
             solverNode.push();
+        }
+        if (&currentCell.__type__() == &std.ast.For && &memberName == &id.container && currentCell.has(id.values)) {
+            ret.add(id.variable, id.op, id.value);
+            bool first = true;
+            for (auto& item : currentCell[id.values]) {
+                auto& value = forDefaultValue(item);
+                if (!first) {
+                    ret.add(id.op, id.next);
+                }
+                first = false;
+                if (&value == &id.op) {
+                    ret.add(id.op);
+                }
+                ret.add(value);
+            }
         }
     };
     solverState.m_filterFn = [this](CellI& cell, CellI& member) -> bool {
@@ -398,6 +424,18 @@ void ToolFinder::add(CellI& tool)
 void ToolFinder::addPrompt(CellI& prompt)
 {
     Node* currentNode = getRootNodeForDescriptionKind(DescriptionKind::knowledge);
+    if (&prompt.__type__() == &std.ast.For && prompt.has(id.values)) {
+        CellI& container = prompt[id.container];
+        if (&container.__type__() != &std.op.ConstVar) {
+            panic("For defaults require a constant container");
+        }
+        addKeyWithConstValue(currentNode, id.__type__, std.ast.For);
+        addKeyWithConstValue(currentNode, id.container, container[id.value]);
+        Node* rootNode = getRootNodeForDescriptionKind(DescriptionKind::knowledge);
+        addKeyWithParamValue(currentNode, id.variable, static_cast<List&>(prompt[id.values]));
+        currentNode->m_isLeaf = true;
+        return;
+    }
     SolverState solverState(currentNode, *this, prompt);
 
     solverState.m_processFn = [this](std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
@@ -565,6 +603,27 @@ void ToolFinder::addKeyWithParamValue(Node*& node, CellI& key, CellI& value, Par
 }
 
 // ============================================================================
+void ToolFinder::addKeyWithParamValue(Node*& node, CellI& key, List& values)
+{
+    addValue(node, key);
+    addValue(node, id.op);
+    addValue(node, id.value);
+    bool first = true;
+    for (CellI& item : values) {
+        auto& value = forDefaultValue(item);
+        if (!first) {
+            addValue(node, id.op);
+            addValue(node, id.next);
+        }
+        first = false;
+        if (&value == &id.op) {
+            addValue(node, id.op);
+        }
+        addValue(node, value);
+    }
+}
+
+// ============================================================================
 List& ToolFinder::add(CellI& tool, CellI& description, DescriptionKind descriptionKind)
 {
     auto& builders = add(tool, description, getRootNodeForDescriptionKind(descriptionKind));
@@ -608,15 +667,6 @@ List& ToolFinder::add(CellI& tool, CellI& description, Node* rootNode)
             memberIds.add(memberKey, path);
         }
     };
-
-    if (&description.__type__() == &std.ast.For) {
-        List& path = *new List(w, std.Cell, "path for self");
-        path.add(id.container);
-        path.add(id.lhs);
-        path.add(id.parameters);
-        path.add(id.self);
-        memberIds.add(id.self, path);
-    }
 
     SolverState solverState(rootNode, *this, description);
 
@@ -775,11 +825,6 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
     SolverState solverState(getRootNodeForDescriptionKind(descriptionKind), *this, description);
 
     solverState.m_processFn = [this](std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
-        if (solverNodePtr->m_forLoop && solverNodePtr->m_forLoop->m_matchStatus == SolverStateNode::MatchStatus::failed) {
-            solverNodePtr->m_matchStatus = SolverStateNode::MatchStatus::failed;
-            return;
-        }
-
         SolverPointer pointer = solverNodePtr->pointer();
         auto& solverNode      = *solverNodePtr;
         CellI* currentCellPtr = pointer.m_cellPtr;
@@ -793,19 +838,7 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
 
         if (&currentCell.__type__() == &std.ast.For) {
             if (&memberName == &id.__type__) {
-#if 1
-                solverNode.addForLoopContainer();
-#else
-                solverNode.or_();
-
-                // ast.For as a search expression
-                auto& child1 = solverNode.addChild();
-                child1.addForLoopContainer();
-
-                // ast.For as a value
-                auto& child2 = solverNode.addChild();
-                child2.checkKeyValue(memberName, memberValue);
-#endif
+                solverNode.initForLoopDefaultValues(currentCell);
             } else if (&memberName == &id.container) {
                 commandFns[4](solverNode, memberName, memberValue);
             } else if (&memberName == &id.statement) {
@@ -923,20 +956,12 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
     };
     solverState.m_resultFn = [this, &ret](SolverStateNode& solverNode) {
         Node& node = *solverNode.m_nodePtr;
+        if (solverNode.m_forLoop) {
+            std::cout << "";
+        }
+
         if (solverNode.m_forLoop && !solverNode.m_expectedValue) {
             if (!solverNode.m_capturedValue) {
-                // TODO: check that the matched tool can be an iterator
-                if (CellI* matchedTool = node.m_tool) {
-                    //  astFor = w.ast.for_(w.ast.unknown_(fromX)).in(w.ast.equal(w.ast.call(w.ast._(from), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()))(
-                    //                                                                               ^^^^ this will be the obj, how to extract this cell?
-                    //                                     w.ast.equal(w.ast.call(w.ast._(to), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()));
-                    //
-                    // TODO: here we found fn SetIterator<valueType=Number>::getCurrentNodeValue() -> Number
-                    // TODO: we have to somehow find fn Set<valueType=Number>::iterator() -> SetIterator<valueType=Number>
-                    // TODO: we have to build a builder for the for-loop head: for (X : obj.iterator())
-                    // TODO:                                                            ^^^ hmm how to get obj (which is the "from" cell above) here?
-                    TRACE(toolFinder, "matchedTool: {}", matchedTool->label());
-                }
                 solverNode.m_forLoop->m_matchStatus = SolverStateNode::MatchStatus::failed;
                 ret                                 = std::make_unique<List>(w, std.Cell);
                 return;
@@ -1169,8 +1194,11 @@ std::ostream& operator<<(std::ostream& os, const ToolFinder::SolverStateNode::In
     case Command::or_:
         os << "or";
         break;
-    case Command::for_:
-        os << "for";
+    case Command::forHead:
+        os << "forHead";
+        break;
+    case Command::forBody:
+        os << "forBody";
         break;
     case Command::push:
         os << "push";
@@ -1237,8 +1265,14 @@ void ToolFinder::SolverState::printAsDot()
             continue;
         }
         SolverStateNode& stateNode = *stateNodePtr;
-        if (stateNode.m_inputCommand == SolverStateNode::InputCommand::for_) {
-            ss << fmt::format(R"("state{}" [shape=circle style=filled,color="#bde0fe" label=For];
+        if (stateNode.m_inputCommand == SolverStateNode::InputCommand::forHead) {
+            ss << fmt::format(R"("state{}" [shape=circle style=filled,color="#bde0fe" label=ForHead];
+)",
+                              fmt::ptr(stateNodePtr));
+            continue;
+        }
+        if (stateNode.m_inputCommand == SolverStateNode::InputCommand::forBody) {
+            ss << fmt::format(R"("state{}" [shape=rectangle style=filled,color="#bde0fe" label=ForBody];
 )",
                               fmt::ptr(stateNodePtr));
             continue;
@@ -1520,6 +1554,16 @@ ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer s
 {
 }
 
+bool ToolFinder::SolverStateNode::checkConstValue(Node*& node, CellI& value)
+{
+    return m_state.m_toolFinder.checkConstValue(node, value);
+}
+
+bool ToolFinder::SolverStateNode::checkConstKeyValue(Node*& node, CellI& key, CellI& value)
+{
+    return m_state.m_toolFinder.checkConstKeyValue(node, key, value);
+}
+
 void ToolFinder::SolverStateNode::checkKey(CellI& key)
 {
     m_subCommands.emplace_back(SubCommand::Kind::checkKey, &key, nullptr);
@@ -1651,17 +1695,43 @@ ToolFinder::SolverStateNode& ToolFinder::SolverStateNode::addChild()
     return *ret;
 }
 
-void ToolFinder::SolverStateNode::addForLoopContainer()
+void ToolFinder::SolverStateNode::initForLoopDefaultValues(CellI& solverNode)
 {
-    auto& id             = m_state.m_toolFinder.id;
-    m_inputCommand       = InputCommand::for_;
-    CellI& astForCell    = *m_solverPointer.m_cellPtr;
-    CellI& containerCell = astForCell[id.container];
-    SolverPointer solverPointer(containerCell);
-    m_children.push_back(std::make_unique<SolverStateNode>(m_state, solverPointer, m_nodePtr, *this));
-    auto* ret          = m_children.back().get();
-    ret->m_forLoop     = this;
-    ret->m_matchStatus = MatchStatus::created;
+    auto& id                = m_state.m_toolFinder.id;
+    auto& std               = m_state.m_toolFinder.std;
+    CellI& astForCell       = *m_solverPointer.m_cellPtr;
+    CellI& statementCell    = astForCell[id.statement];
+    CellI& container        = astForCell[id.container][id.value];
+    CellI* expectedValuePtr = nullptr;
+    Node* node              = m_nodePtr;
+    m_inputCommand          = InputCommand::forHead;
+
+    if (!checkConstKeyValue(node, id.__type__, std.ast.For) ||
+        !checkConstValue(node, id.container) ||
+        !checkConstValue(node, container) ||
+        !checkConstValue(node, id.variable) ||
+        !checkConstKeyValue(node, id.op, id.value)) {
+        TRACE(toolFinderExplore, "There are no values stored for this container");
+        m_matchStatus = MatchStatus::failed;
+        return;
+    }
+    for (auto& [key, nextNode] : (*node).m_children) {
+        if (key == &id.next) {
+            continue;
+        } else if (key != &id.next) {
+            expectedValuePtr = key;
+        }
+    }
+
+    if (!expectedValuePtr) {
+        return;
+    }
+
+    SolverPointer solverPointer(statementCell);
+    SolverStateNode* solverNodePtr = this;
+    addNext(solverNodePtr).pointer(solverPointer);
+    solverNodePtr->m_expectedValue = expectedValuePtr;
+    solverNodePtr->m_forLoop       = this;
 }
 
 void ToolFinder::SolverStateNode::addForLoopBody(SolverStateNode& forLoop)
@@ -1697,7 +1767,7 @@ ToolFinder::SolverStateNode* ToolFinder::SolverStateNode::step()
         return this;
     }
 
-    if (m_inputCommand == InputCommand::for_) {
+    if (m_inputCommand == InputCommand::forHead) {
         m_matchStatus = SolverStateNode::MatchStatus::checked;
         auto& child   = m_children[0];
         child->syncMatchState(*this);
@@ -2854,13 +2924,10 @@ void ToolFinder::findConversionToolsByContainer2(ToolFinder& localContext, CellI
         DEBUG(toolFinderConversion, "hypothesis {} == {}", from.label(), to.label());
         // check this hypothesis on the examples
         for (auto otherPair : others) {
-            CellI& otherFrom  = *otherPair.first;
-            CellI& otherTo    = *otherPair.second;
-            Object& fromX     = *new Object(w, std.Number, "fromX");
-            Ast::Base& astFor =
-                w.ast.for_(w.ast.unknown_(fromX)).in(w.ast.equal(w.ast.call(w.ast._(otherFrom), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()))(
-                    w.ast.equal(w.ast.call(w.ast._(otherTo), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()));
-
+            CellI& otherFrom   = *otherPair.first;
+            CellI& otherTo     = *otherPair.second;
+            Ast::Base& astFor  = w.ast.for_(w.ast.var_("fromX", std.Number)).in(w.ast._(otherFrom))(
+                                     w.ast.equal(w.ast.call(w.ast._(otherTo), "contains")(id.value, w.ast.var_("fromX", std.Number)), w.ast.true_()));
             auto& promptToTest = compiler.compileAsPrompt(astFor);
 //            spdlog::get("toolFinderGraphviz")->set_level(spdlog::level::trace);
             auto buildersPtr = localContext.findBuildersForDescription(promptToTest, DescriptionKind::knowledge);
@@ -2872,11 +2939,11 @@ void ToolFinder::findConversionToolsByContainer2(ToolFinder& localContext, CellI
         }
 
         // hypothesis is ok
-        Ast::Base& astFor = w.ast.for_(w.ast.unknown_(fromX)).in(w.ast.equal(w.ast.call(w.ast._(from), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()))(
-            w.ast.equal(w.ast.call(w.ast._(to), "contains")(id.value, w.ast.unknown_(fromX)), w.ast.true_()));
+        Ast::Base& astFor  = w.ast.for_(w.ast.var_("fromX", std.Number)).in(w.ast._(from))(
+                                 w.ast.equal(w.ast.call(w.ast._(to), "contains")(id.value, w.ast.var_("fromX", std.Number)), w.ast.true_()));
         auto& promptToTest = compiler.compileAsPrompt(astFor);
-        spdlog::get("toolFinderGraphviz")->set_level(spdlog::level::trace);
-        auto buildersPtr = findBuildersForDescription(promptToTest, DescriptionKind::consequence);
+        // spdlog::get("toolFinderGraphviz")->set_level(spdlog::level::trace);
+        auto buildersPtr = localContext.findBuildersForDescription(promptToTest, DescriptionKind::knowledge);
         std::cout << "";
 
     } else {

@@ -435,6 +435,26 @@ Ast::Function& Compiler::resolveTypesInFunction(Ast::Function& function, Ast::St
     return ret;
 }
 
+// Prompt headers can stand alone. Defaults are data cells, not expressions to compile.
+template <typename Transform>
+static Ast::For& transformFor(CellI& source, Transform transform)
+{
+    auto& w    = source.w;
+    auto& id   = w.id;
+    auto& loop = w.ast.for_(transform(source[id.variable])).in(transform(source[id.container]));
+    if (source.has(id.values)) {
+        auto& values = *new List(w, w.std.op.ConstVar);
+        for (auto& value : source[id.values]) {
+            values.add(transform(value));
+        }
+        loop.set(id.values, values);
+    }
+    if (source.has(id.statement)) {
+        loop(transform(source[id.statement]));
+    }
+    return loop;
+}
+
 Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr)
 {
     auto resolve = [this, &astFunction, &astStructPtr](CellI& ast) -> Ast::Base& { return resolveTypesInFunctionCode(ast, astFunction, astStructPtr); };
@@ -515,7 +535,7 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
     } else if (&ast.__type__() == &std.ast.While) {
         return w.ast.while_(resolve(ast[id.condition])).do_(resolve(ast[id.statement]));
     } else if (&ast.__type__() == &std.ast.For) {
-        return w.ast.for_(resolve(ast[id.variable])).in(resolve(ast[id.container]))(resolve(ast[id.statement]));
+        return transformFor(ast, resolve);
     } else if (&ast.__type__() == &std.ast.New) {
         CellI& objectType                = ast[id.objectType];
         Ast::Base* resolvedObjectTypePtr = nullptr;
@@ -1475,7 +1495,7 @@ Ast::Base& Compiler::instantiateAst(CellI& ast, CellI& selfType, Map& inputParam
     } else if (&ast.__type__() == &std.ast.While) {
         return w.ast.while_(instantiate(ast[id.condition])).do_(instantiate(ast[id.statement]));
     } else if (&ast.__type__() == &std.ast.For) {
-        return w.ast.for_(instantiate(ast[id.variable])).in(instantiate(ast[id.container]))(instantiate(ast[id.statement]));
+        return transformFor(ast, instantiate);
     } else if (&ast.__type__() == &std.ast.New) {
         auto* objectTypePtr = &ast[id.objectType];
         if (&(*objectTypePtr).__type__() == &std.ast.TemplatedType || &(*objectTypePtr).__type__() == &std.ast.AssociatedType) {
@@ -2376,6 +2396,8 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
             ret.set(id.value, ast[id.value]);
         }
         return ret;
+    } else if (&ast.__type__() == &std.ast.Var) {
+        return w.ast.var_(ast[id.name], ast[id.type]);
     } else if (&ast.__type__() == &std.ast.ConstVar) {
         auto& ret = w.ast.const_(ast[id.value]);
         ret.set(id.type, ast[id.value].__type__());
@@ -2390,7 +2412,7 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
         }
         return w.ast.return_();
     } else if (&ast.__type__() == &std.ast.For) {
-        return w.ast.for_(resolve(ast[id.variable])).in(resolve(ast[id.container]))(resolve(ast[id.statement]));
+        return transformFor(ast, resolve);
     } else if (&ast.__type__() == &std.ast.Call) {
         Ast::Base* retPtr = nullptr;
         auto& ret = w.ast.call(resolve(ast[id.method]));
@@ -2510,7 +2532,7 @@ CellI& Compiler::compileDescriptionInFunctionAst(CellI& ast, Ast::Function& astF
     } else if (&ast.__type__() == &std.ast.Return) {
         return ast;
     } else if (&ast.__type__() == &std.ast.For) {
-        return w.ast.for_(compile(ast[id.variable])).in(compile(ast[id.container]))(compile(ast[id.statement]));
+        return transformFor(ast, compile);
     } else if ((&ast.__type__() == &std.ast.Call) && (&ast[id.method].__type__() == &std.ast.PrimitiveToolName)) {
         CellI& primitiveTool = ast[id.method][id.name];
         Object& retOp        = *new Object(w, primitiveTool);
@@ -2584,6 +2606,13 @@ CellI& Compiler::compilePromptInFunctionAst(CellI& ast)
         }
 
         return retList;
+    } else if (&ast.__type__() == &std.ast.Var) {
+        Object& constVar = *new Object(w, std.op.Var);
+        constVar.set(id.ast, ast);
+        constVar.set(id.state, std.op.State.missingInput);
+        constVar.set(id.type, ast[id.type]);
+        constVar.label(ast[id.name].label());
+        return constVar;
     } else if (&ast.__type__() == &std.ast.ConstVar) {
         Object& constVar = *new Object(w, std.op.ConstVar);
         constVar.set(id.ast, ast);
@@ -2604,7 +2633,7 @@ CellI& Compiler::compilePromptInFunctionAst(CellI& ast)
         constVar.set(id.value, ast[id.compiled]);
         return constVar;
     } else if (&ast.__type__() == &std.ast.For) {
-        return w.ast.for_(compile(ast[id.variable])).in(compile(ast[id.container]))(compile(ast[id.statement]));
+        return transformFor(ast, compile);
     } else if (&ast.__type__() == &std.ast.Call) {
         if (&ast[id.method].__type__() == &std.ast.PrimitiveToolName) {
             CellI& primitiveTool = ast[id.method][id.name];

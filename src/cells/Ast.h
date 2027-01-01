@@ -111,6 +111,7 @@ public:
     {
     public:
         For(World& w, CellI& var);
+        For& values(List& defaults);
         For& in(CellI& container);
         For& operator()(CellI& statement);
     };
@@ -282,8 +283,10 @@ public:
     class Var : public BaseT<Var>
     {
     public:
-        Var(World& w, const std::string& nameStr);
         Var(World& w, CellI& name);
+        Var(World& w, const std::string& nameStr);
+        Var(World& w, CellI& name, CellI& type);
+        Var(World& w, const std::string& nameStr, CellI& type);
 
         Call& operator=(Base& value);
         Call& operator*();
@@ -685,7 +688,9 @@ public:
     Call& erase(Base& cell, Base& key);
     Call& erase(Base& cell, const std::string& key);
     For& for_(CellI& var);
+    For& for_(CellI& var, List& defaults);
     For& for_(const std::string& varName);
+    For& for_(const std::string& varName, List& defaults);
     Call& get(Base& cell, Base& key);
     Call& get(Base& cell, const std::string& key);
     Call& greaterThan(Base& lhs, Base& rhs);
@@ -763,6 +768,8 @@ public:
     UnknownVar& unknown_(CellI& value);
     Var& var_(CellI& name);
     Var& var_(const std::string& nameStr);
+    Var& var_(CellI& name, CellI& type);
+    Var& var_(const std::string& nameStr, CellI& type);
     While& while_(Base& condition);
 
     ConstVar& _(CellI& cell);

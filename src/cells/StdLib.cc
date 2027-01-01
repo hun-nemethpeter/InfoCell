@@ -1214,6 +1214,7 @@ void StdLibAst::createAst()
         .members(
             member("variable", "std::Cell", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
             member("container", "Base", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.input),
+            member("values", "List", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
             member("statement", "Base", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.input));
 
     astScope.add<Struct>("Function")
@@ -1410,6 +1411,7 @@ void StdLibAst::createAst()
     astScope.add<Struct>("Var")
         .members(
             member("name", "std::Cell"),
+            member("type", "std::Struct"),
             member("fullyQualifiedName", "std::Cell"),
             member("scope", "Scope"));
 
@@ -1914,7 +1916,6 @@ void StdLibAst::createSet()
     auto& setStructT
         = stdScope.add<StructT>("Set")
               .templateParams(
-                  parameter("keyType", _(std.Struct)),
                   parameter("valueType", _(std.Struct)))
               .typeAliases(
                   typeAlias("valueType", tp_("valueType")),

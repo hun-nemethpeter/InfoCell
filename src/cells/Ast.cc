@@ -917,6 +917,12 @@ Ast::For::For(World& w, CellI& var) :
     set(w.id.variable, var);
 }
 
+Ast::For& Ast::For::values(List& defaults)
+{
+    set(w.id.values, defaults);
+    return *this;
+}
+
 Ast::For& Ast::For::in(CellI& container)
 {
     set(w.id.container, container);
@@ -929,16 +935,28 @@ Ast::For& Ast::For::operator()(CellI& statement)
     return *this;
 }
 
+Ast::Var::Var(World& w, CellI& name) :
+    BaseT<Var>(w, w.std.ast.Var, name.label())
+{
+    set(w.id.name, name);
+}
+
 Ast::Var::Var(World& w, const std::string& nameStr) :
     BaseT<Var>(w, w.std.ast.Var, nameStr)
 {
     set(w.id.name, w.name(nameStr));
 }
 
-Ast::Var::Var(World& w, CellI& name) :
-    BaseT<Var>(w, w.std.ast.Var, name.label())
+Ast::Var::Var(World& w, CellI& name, CellI& type) :
+    Var(w, name)
 {
-    set(w.id.name, name);
+    set(w.id.type, type);
+}
+
+Ast::Var::Var(World& w, const std::string& nameStr, CellI& type) :
+    Var(w, nameStr)
+{
+    set(w.id.type, type);
 }
 
 Ast::Call& Ast::Var::operator=(Base& value)
@@ -1337,9 +1355,19 @@ Ast::For& Ast::for_(CellI& var)
     return For::New(w, var);
 }
 
+Ast::For& Ast::for_(CellI& var, List& defaults)
+{
+    return for_(var).values(defaults);
+}
+
 Ast::For& Ast::for_(const std::string& varName)
 {
     return For::New(w, var_(varName));
+}
+
+Ast::For& Ast::for_(const std::string& varName, List& defaults)
+{
+    return for_(varName).values(defaults);
 }
 
 Ast::Var& Ast::var_(CellI& name)
@@ -1350,6 +1378,16 @@ Ast::Var& Ast::var_(CellI& name)
 Ast::Var& Ast::var_(const std::string& nameStr)
 {
     return Var::New(w, nameStr);
+}
+
+Ast::Var& Ast::var_(CellI& name, CellI& type)
+{
+    return Var::New(w, name, type);
+}
+
+Ast::Var& Ast::var_(const std::string& nameStr, CellI& type)
+{
+    return Var::New(w, nameStr, type);
 }
 
 Ast::Member& Ast::member(CellI& key)
