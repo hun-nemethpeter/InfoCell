@@ -1,0 +1,23 @@
+:root {
+  --vp-c-brand-1: #2154ce;
+  --vp-c-brand-2: #1943ac;
+  --vp-c-text-1: #152341;
+  --vp-c-text-2: #4a5b74;
+}
+.VPDoc:not(.has-sidebar) > .container,
+.VPDoc:not(.has-sidebar) .content { max-width: 1344px !important; }
+.VPDoc:not(.has-aside) .content-container { max-width: 1280px !important; }
+.vp-doc > div > :is(p, ol, h1, h2, ul) { max-width: 80ch; }
+.vp-doc h1 { letter-spacing: -.025em; }
+.vp-doc :is(h1, h2) code { color: var(--vp-c-brand-1); }
+.cell-lab { margin: 24px 0 32px; border: 1px solid #d5deed; border-radius: 14px; background: #f5f8ff; overflow: hidden; }
+.lab-links { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; padding: 10px 16px; font-size: 14px; }
+.lab-links strong { margin-right: auto; font: 600 14px var(--vp-font-family-mono); color: #284285; }
+.vp-doc .lab-links a { text-decoration: none; }
+.vp-doc .lab-links a:hover { text-decoration: underline; }
+.cell-lab iframe { display: block; width: 100%; height: clamp(640px, 80vh, 930px); border: none; border-top: 1px solid #d5deed; background: white; }
+@media (max-width: 720px) {
+  .cell-lab { margin-inline: -16px; }
+  .lab-links { padding: 10px; font-size: 13px; }
+  .lab-links strong { width: 100%; }
+}

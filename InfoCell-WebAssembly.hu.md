@@ -1,0 +1,44 @@
+# InfoCell a böngészőben
+
+A két önálló belépési pont a `doc/OpActivator.hu.html` és a `doc/OpActivator.en.html`. Nyisd meg valamelyiket egy modern, WebAssembly-t és Web Workert támogató böngészőben. A fejléc EN vagy HU gombja a fájl megnyitása után is vált nyelvet. A futtatás és a JSON-fájlok beolvasása helyben történik.
+
+## Első próbák
+
+1. A Get példán nyomd meg a **Lépés** gombot. A kék keret a következő aktiválandó sejtet mutatja. Öt lépés után a Get saját `value` éle ugyanarra az 1-es számra mutat, mint a csúcs1 érték éle.
+2. Válaszd a **RecursiveCall** példát. A **Keretlépés** a következő hívásnál vagy visszatérésnél áll meg. Öt hívás után a **Veremgráf** hat keretet mutat. A dupla háromszög a végéig futtat. Az 5 faktoriálisa 120. A **17 teszt** az eredeti C++ TestLib fordított metódusát ellenőrzi.
+3. Saját függvényhez válassz egy Function sejtet, hozz létre vermet a tulajdonságoknál, és kérd a bemenet beolvasását is. A létrejövő utolsó Get sejtre kösd a Return `result` élét. A Function `op` éle mutasson a Return sejtre. Ugyanezt kézzel is felépítheted ListNode, StackFrame és Index sejtekből.
+4. A **Sejtböngésző** az összes élő C++ sejtet listázza. Kereshetsz címke, típus, #azonosító és 0x kezdetű WASM-memóriacím alapján. Mind az él kulcsa, mind a célja megnyitható. A „Külső hivatkozás nélkül” szűrő a más sejtektől érkező típus-, kulcs- és célhivatkozásokat számolja. A „Csak típuséllel” a kimenő élek alapján szűr. A **Stabilitásteszt** két teljes beolvasást hasonlít össze további utasítás nélkül.
+5. Az **ARC-AGI** gombnál válaszd a mintát vagy tölts be egy vagy több JSON-fájlt. Egyedi feladat, azonosító szerint rendezett challenges csomag és külön solutions fájl is használható. A megoldást az azonosító és a teszt sorszáma társítja. Egyedi fájlnál a fájlnév kiterjesztés nélküli része az azonosító. A teszt kimenete elhagyható. A megadott eredményt a **Megoldás** gomb fedi fel. A pixelre kattintva az adott hibrid sejt színe, koordinátái és szomszédai látszanak.
+6. Az automatikus futás megállítható. A környíl az aktiválás előtti szerkesztett gráfot állítja vissza. A Ctrl+Z a szerkesztésre vonatkozik. A fájlmenü az aktiválás előtti programot exportálja JSON-ként.
+
+## Futtatási modell
+
+- Az Emscripten által előállított motor és az Embind híd egy külön Workerben él. Az `OpActivator::activate()` a `step()` metódust ismétli. A kezelőfelület ugyanezt a metódust használja. A gyorsfuttatás a következő megálláskor készít teljes pillanatképet.
+- Az `INFOCELL_GRAPH` fordítási kapcsolóval a `CellRegistry` az összes élő CellI példányt követi a konstruktoroktól a destruktorig. A nullás azonosító üres hivatkozás. Egy Worldön belül egy felszabadult cím új példánya új azonosítót kap. A szerkesztő 0x kezdetű azonosítói a JSON-fájlhoz tartoznak. A valódi WASM-címet a sejtböngésző külön jelzi.
+- A pillanatkép a `__type__` élből és a `membersList()` kulcsai alapján, `has()` szűréssel készül. A CellI interfész nem kapott élbejáró metódust. A kísérleti ActivationPointer belső mutatói kimaradnak. Az első olvasáskor létrejövő segédsejtek miatt a bejárás stabilizálódásig ismétlődik. A `src/wasm/Snapshot.h` dokumentálja a tömb formátumát.
+- A JavaScript a teljes pillanatképet megkapja. A vásznon az épített program, a veremnézetben annak veremútvonalai látszanak. A különleges típusnézetek a `web/views.js` fájlban regisztrálhatók a `registerView` függvénnyel. Más típusokhoz a típus saját taglistája alapján készül nézet.
+- Szerkesztés, visszaállítás vagy ARC-feladat váltása új Worldöt indít, így a futásidejű azonosítók csak az adott munkamenetben érvényesek. A betöltött ARC-csomag a böngészőben marad, és egyszerre a kiválasztott feladat kerül az `infocell::arc::TaskSet` objektumba. A felület a rácsokat megjeleníti és vizsgálhatóvá teszi. Automatikus feladatmegoldás nincs benne.
+- A szerkesztő határa 500 felvett sejt, 64 egymásba ágyazott hívás és aktiválásonként 20 000 lépés. A programgráf módosítása futás közben zárolt. A szerkesztő által kínált Delete a New művelettel létrehozott objektumokat törölheti. A teljes pillanatkép mérete már a kezdőpéldánál is nagyjából 19 MB, ezért a lépésenkénti lejátszás tényleges sebessége a géptől függ.
+
+## Fordítás a projekt gyökeréből
+
+A tesztelt változat Emscripten 4.0.10-et, C++20-at, legalább 3.27-es CMake-et, Ninját és Python 3-at használ. Az emsdk környezet aktiválása után futtasd a következő parancsokat.
+
+```sh
+emcmake cmake -S web -B build-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG"
+cmake --build build-wasm -j 2
+python3 web/build.py build-wasm
+```
+
+A generátor a Worker kódját, a WASM binárist, az aktuális OpActivator.cc műveleteit és a nyelvváltót mindkét HTML-be beágyazza. A webes CMake-cél önálló, a natív alkalmazás Conan-konfigurációját nem igényli. A CMake a fmt, nlohmann/json és utf8cpp megadott verzióját használja. A forráscsomagban ezek a third_party könyvtárban is megtalálhatók. A webes cél az ARC adatmodelljét és a World inicializálásához szükséges könyvtárakat fordítja. A terminálos felület, a teljes ARC-megoldó és a ToolFinder induláskori feltérképezése kimarad.
+
+## Ellenőrzés
+
+```sh
+cmake -S web -B build-native -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG"
+cmake --build build-native -j 2
+node web/test.cjs build-wasm build-native/infocell
+python3 web/browser_test.py
+```
+
+A Node-teszt a natív eredményeket is ellenőrzi, ha megadod a második útvonalat. Összeveti az activate és a step eredményeit és lépésszámát, tízszer újraaktiválja a szerkesztett rekurzív programot teljes gráffrissítéssel, és ellenőrzi az ARC-rács kapcsolatait. A C++ próba a cím újrafelhasználását, a névtelen kulcsot, az árva sejtet, a megosztott célt, a ciklust, az Index módosítását és a hibrid konténereket is vizsgálja. A böngészőteszt Python Playwrightot és Chromiumot igényel, és hálózat nélküli böngészőben nyitja meg a generált HTML tartalmát.
