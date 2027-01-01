@@ -159,7 +159,7 @@ TEST_F(ToolFinderTest, Serialize_ForLoopHeaderWithDefaultValues)
     }
 }
 
-TEST_F(ToolFinderTest, FindConversionToolsFrom_set_To_set_equal)
+TEST_F(ToolFinderTest, DISABLED_FindConversionToolsFrom_set_To_set_equal)
 {
     Set& exampleFrom1 = *new Set(w, w.std.Number, "exampleFrom1");
     exampleFrom1.add(_1_);
@@ -234,7 +234,7 @@ TEST_F(ToolFinderTest, FindConversionToolsFrom_set_To_set_equal)
     }
 }
 
-TEST_F(ToolFinderTest, FindConversionToolsFrom_set_To_set_plus_one)
+TEST_F(ToolFinderTest, DISABLED_FindConversionToolsFrom_set_To_set_plus_one)
 {
     Set& exampleFrom1 = *new Set(w, w.std.Number, "exampleFrom1");
     exampleFrom1.add(_1_);

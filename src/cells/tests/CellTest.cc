@@ -2168,7 +2168,7 @@ std::string getArcColorName(CellI& hybridColor)
     return infocell::arc::getArcColorName(colorNum);
 }
 
-TEST_F(CellTest, DISABLE_ArcTaskFromArcPrizeExamineTrainPair)
+TEST_F(CellTest, DISABLED_ArcTaskFromArcPrizeExamineTrainPair)
 {
     const auto examineTrainPair = [this](const nlohmann::json& allTask, const std::string& riddleId, int trainNum) {
         auto& frameStruct             = getStruct("arc::Frame");

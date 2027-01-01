@@ -23,6 +23,7 @@ target_include_directories(cellstestbase
 add_executable(cellstest
     CellTest.cc
 )
+add_test(NAME CellsTest COMMAND cellstest)
 
 target_link_libraries(cellstest
 PRIVATE
@@ -38,6 +39,7 @@ PRIVATE
 add_executable(ToolFinderTest
     ToolFinderTest.cc
 )
+add_test(NAME ToolFinder COMMAND ToolFinderTest)
 
 target_link_libraries(ToolFinderTest
 PRIVATE

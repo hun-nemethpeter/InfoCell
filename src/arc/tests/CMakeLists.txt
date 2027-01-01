@@ -1,6 +1,7 @@
 add_executable(arctest
     EdgeDetectorTest.cc
 )
+add_test(NAME arctest COMMAND arctest)
 
 target_include_directories(arctest
     PUBLIC
