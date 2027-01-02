@@ -37,6 +37,7 @@ public:
     Coordinates coordinates;
 
     String& __type__;
+    String& activationState;
     String& argument;
     String& associatedTypes;
     String& ast;

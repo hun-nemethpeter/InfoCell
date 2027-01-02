@@ -1,4 +1,5 @@
 #include "OpActivator.h"
+#include "OpTraversal.h"
 
 namespace infocell {
 namespace cells {
@@ -229,46 +230,6 @@ void OpActivator::activateOpBlock()
     }
 }
 
-namespace {
-// Calls can store arguments in a map or in a typed parameter object. The
-// cursor always points to a list node, just as it does in Call.currentParam.
-class CallArguments
-{
-public:
-    explicit CallArguments(CellI& args) :
-        args(args), id(args.w.id), isMap(dynamic_cast<Map*>(&args) || args.__type__().has(id.fullyQualifiedName))
-    {
-    }
-
-    CellI* first() const
-    {
-        auto& list = isMap ? args[id.list] : args.membersList();
-        return list.has(id.first) ? &list[id.first] : nullptr;
-    }
-
-    CellI& key(CellI& node) const { return node[id.value][id.key]; }
-
-    CellI& operand(CellI& node) const
-    {
-        if (isMap) return node[id.value][id.value];
-        auto& name = key(node);
-        if (!args.has(name)) throw "Missing call argument";
-        return args[name];
-    }
-
-    CellI& receiver() const
-    {
-        if (isMap) return args[id.index][id.self][id.value][id.value];
-        return args[id.self];
-    }
-
-private:
-    CellI& args;
-    ID& id;
-    bool isMap;
-};
-} // namespace
-
 void OpActivator::activateOpCall()
 {
     CellI& self = *m_currentCell;
@@ -286,11 +247,10 @@ void OpActivator::activateOpCall()
             self.set(w.id.state, state.stackPushAndCall);
         }
     } else if (m_currentState == &state.activateParameters) {
-        CallArguments args(self[id.parameters]);
-        auto* next = self.has(id.currentParam) ? self[id.currentParam].getNextOrNullptr() : args.first();
-        if (next) {
-            auto& operand = args.operand(*next);
-            self.set(id.currentParam, *next);
+        CallArguments args(self[id.parameters], self.has(id.currentParam) ? &self[id.currentParam] : nullptr);
+        if (args.next()) {
+            auto& operand = args.operand();
+            self.set(id.currentParam, *args.node());
             m_previousCell = m_currentCell;
             m_currentCell  = &operand;
         } else {
@@ -336,8 +296,8 @@ void OpActivator::pushStackFrame(CellI& call, CellI& method)
         auto& input = frame[id.input];
         if (call.has(id.parameters)) {
             CallArguments args(call[id.parameters]);
-            for (auto* node = args.first(); node; node = node->getNextOrNullptr()) {
-                input.set(args.key(*node), args.operand(*node)[id.value]);
+            while (args.next()) {
+                input.set(args.key(), args.operand()[id.value]);
             }
         }
 
@@ -1090,10 +1050,10 @@ void visitSuspendedOpState(CellI& op, Visitor visit)
             visit(op[id.method], id.value);
             CallArguments args(op[id.parameters]);
             auto& current = op[id.currentParam];
-            for (auto* node = args.first(); node != &current; node = node->getNextOrNullptr()) {
-                if (!node) throw "Invalid call parameter cursor";
-                visit(args.operand(*node), id.value);
+            while (args.next() && args.node() != &current) {
+                visit(args.operand(), id.value);
             }
+            if (!args.node()) throw "Invalid call parameter cursor";
         } else if (&phase == &ops.Call.State.stackPop) {
             // resolveMethod reads the receiver again for named methods.
             auto& method = op[id.method];
@@ -1102,28 +1062,14 @@ void visitSuspendedOpState(CellI& op, Visitor visit)
                 visit(CallArguments(op[id.parameters]).receiver(), id.value);
             }
         }
-    } else {
-        auto evaluatingRhs = [&](auto& binary) {
-            return &type == &binary && &phase == &binary.State.activateRhs;
-        };
-        auto evaluatingKey = [&](auto& access) {
-            return &type == &access && &phase == &access.State.activateKey;
-        };
-        if (evaluatingRhs(ops.Add) || evaluatingRhs(ops.Subtract) ||
-            evaluatingRhs(ops.Multiply) || evaluatingRhs(ops.Divide) ||
-            evaluatingRhs(ops.And) || evaluatingRhs(ops.Or) ||
-            evaluatingRhs(ops.Same) || evaluatingRhs(ops.NotSame) ||
-            evaluatingRhs(ops.Equal) || evaluatingRhs(ops.NotEqual) ||
-            evaluatingRhs(ops.LessThan) || evaluatingRhs(ops.LessThanOrEqual) ||
-            evaluatingRhs(ops.GreaterThan) || evaluatingRhs(ops.GreaterThanOrEqual)) {
-            visit(op[id.lhs], id.value);
-        } else if (evaluatingKey(ops.Get) || evaluatingKey(ops.Set) ||
-                   evaluatingKey(ops.Has) || evaluatingKey(ops.Missing) || evaluatingKey(ops.Erase)) {
-            visit(op[id.cell], id.value);
-        } else if (&type == &ops.Set && &phase == &ops.Set.State.activateValue) {
-            visit(op[id.cell], id.value);
-            visit(op[id.key], id.value);
-        }
+    } else if (&phase != &ops.State.ready) {
+        // The current phase identifies the first unfinished operand. A
+        // cached value on that operand may belong to a previous invocation.
+        visitOperands(op, OperandCursor::View::Activation, [&](const OperandCursor& cursor) {
+            if (cursor.activationState() == &phase) return false;
+            visit(cursor.operand(), id.value);
+            return true;
+        });
     }
 }
 } // namespace

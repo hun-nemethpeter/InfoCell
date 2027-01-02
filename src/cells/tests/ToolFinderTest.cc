@@ -251,6 +251,29 @@ TEST_F(ToolFinderTest, CallWithParameterMapVisitsItsArguments)
     EXPECT_EQ(&result[id.value][id.rhs][id.value], &_2_);
 }
 
+TEST_F(ToolFinderTest, WrappedAndDirectCallOperandsShareTheRegisteredKey)
+{
+    auto& receiver = w.op.const_(_1_);
+    auto& method = w.op.const_(w.name("contains"));
+    auto& value = w.op.const_(_2_);
+    auto& wrapped = w.op.call(receiver, method)(id.value, value);
+    Map arguments(w, std.Cell, std.op.Parameter);
+    arguments.add(id.self, receiver);
+    arguments.add(id.value, value);
+    Object direct(w, std.op.Call);
+    direct.set(id.method, method);
+    direct.set(id.parameters, arguments);
+
+    std::unique_ptr<List> serialized(&serializeEffect(wrapped));
+    addPrompt(wrapped);
+    auto& registered = (*this)[id.knowledge][id.first][id.value][id.key];
+    EXPECT_EQ(tokens(*serialized), tokens(registered));
+    EXPECT_EQ(tokens(*descriptionKey(direct, KeyMode::pattern)), tokens(registered));
+    auto matches = matchEntries(direct, DescriptionKind::knowledge);
+    ASSERT_EQ(matches->size(), 1);
+    EXPECT_EQ(&(*matches)[id.first][id.value][id.effect], &wrapped);
+}
+
 TEST_F(ToolFinderTest, CyclicOperandIsRejectedWithoutChangingTheIndex)
 {
     Object cycle(w, std.op.Not);

@@ -986,7 +986,8 @@ void StdLibAst::createOp()
             member("name", "std::Cell", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.constValue),
             member("type", "std::Cell", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.constValue),
             member("relation", "MemberRelation", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
-            member("role", "MemberRole", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state));
+            member("role", "MemberRole", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
+            member("activationState", "std::Cell", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state));
 
     opScope.add<Enum>("MemberRelation")
         .values(
@@ -2985,6 +2986,50 @@ StdLibAst::StdLibAst(World& w, Ast::Scope& scope) :
     testStruct.addMethod("explicitInstantiation")
         .instructions(
             var_("result") = new_(tt_("std::Set", "valueType", "std::Number")));
+}
+
+// The compiler creates the member cells. Bind them to this World's actual
+// state cells once the standard types are available, in schema order.
+void StdLib::bindOperandStates()
+{
+    auto& id  = w.id;
+    auto& ops = w.std.op;
+    auto bind = [&](CellI& type, CellI& key, CellI& state) {
+        auto& members = static_cast<Map&>(type[id.members]);
+        members.getValue(key).set(id.activationState, state);
+    };
+    auto binary = [&](auto& type) {
+        bind(type, id.lhs, type.State.activateLhs);
+        bind(type, id.rhs, type.State.activateRhs);
+    };
+    binary(ops.Add);
+    binary(ops.Subtract);
+    binary(ops.Multiply);
+    binary(ops.Divide);
+    binary(ops.And);
+    binary(ops.Or);
+    binary(ops.Same);
+    binary(ops.NotSame);
+    binary(ops.Equal);
+    binary(ops.NotEqual);
+    binary(ops.LessThan);
+    binary(ops.LessThanOrEqual);
+    binary(ops.GreaterThan);
+    binary(ops.GreaterThanOrEqual);
+
+    auto access = [&](auto& type) {
+        bind(type, id.cell, type.State.activateCell);
+        bind(type, id.key, type.State.activateKey);
+    };
+    access(ops.Get);
+    access(ops.Has);
+    access(ops.Missing);
+    access(ops.Erase);
+    access(ops.Set);
+    bind(ops.Set, id.value, ops.Set.State.activateValue);
+    bind(ops.Not, id.input, ops.Not.State.activateInput);
+    bind(ops.Delete, id.input, ops.Delete.State.activateInput);
+    bind(ops.New, id.objectType, ops.New.State.activateObjectType);
 }
 
 StdLib::StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler) :

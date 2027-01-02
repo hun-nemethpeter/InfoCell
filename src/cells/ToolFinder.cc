@@ -1,6 +1,7 @@
 ﻿#include "ToolFinder.h"
 
 #include "Compiler.h"
+#include "OpTraversal.h"
 #include "World.h"
 #include "cells/printers/ValuePrinter.h"
 
@@ -444,44 +445,9 @@ struct DescriptionField
     }
 };
 
-// A null member node denotes the type edge. Subsequent nodes come from the
-// schema, or from the ordered argument pairs of a hand-built op::Call.
-CellI* nextDescriptionMember(CellI& cell, CellI* current)
+OperandCursor descriptionCursor(CellI& cell, CellI* current = nullptr)
 {
-    auto& id = cell.w.id;
-    const bool arguments = cell.isA(cell.w.std.Map);
-    CellI* node = nullptr;
-    if (current) {
-        node = current->getNextOrNullptr();
-    } else {
-        auto& list = arguments ? cell[id.list] : cell.membersList();
-        if (list.has(id.first)) node = &list[id.first];
-    }
-    if (arguments) return node;
-
-    auto& type  = cell.__type__();
-    auto& roles = cell.w.std.op.Member.Role;
-    for (; node; node = node->getNextOrNullptr()) {
-        auto& pair   = (*node)[id.value];
-        auto& key    = pair[id.key];
-        auto& member = pair[id.value];
-        if (!cell.has(key)) continue;
-        if (&type == &cell.w.std.op.Call) {
-            if (&key == &id.method || &key == &id.parameters || &key == &id.parentFunction) return node;
-        } else if (member.has(id.role)) {
-            // All primitives and compiled parameter objects expose inputs in
-            // schema order. In particular, Set.cell is a constructor target.
-            auto& role = member[id.role];
-            if (&role == &roles.input || &role == &roles.constValue || &role == &roles.constVarValue) return node;
-        }
-    }
-    return nullptr;
-}
-
-CellI& descriptionMemberName(CellI& cell, CellI* node)
-{
-    auto& id = cell.w.id;
-    return node ? (*node)[id.value][id.key] : id.__type__;
+    return OperandCursor(cell, OperandCursor::View::Description, current);
 }
 
 DescriptionField describeInput(CellI& key, CellI& value)
@@ -506,46 +472,26 @@ DescriptionField describeInput(CellI& key, CellI& value)
     throw "Unsupported description input";
 }
 
-// Op::parameters stores ast::Parameter initializers. A hand-built
-// argument map can also contain OP operands directly.
-CellI& argumentValue(CellI& argument)
-{
-    auto& id = argument.w.id;
-    if (&argument.__type__() == &argument.w.std.ast.Parameter && argument.has(id.value)) {
-        return argument[id.value];
-    }
-    return argument;
-}
-
 // The key builder, unknown check and suspended trie search all consume the
 // same fields. A call's parameter object is structural, never a wildcard.
-DescriptionField describeMember(CellI& cell, CellI* node)
+DescriptionField describeMember(const OperandCursor& cursor)
 {
-    using Kind  = DescriptionField::Kind;
+    using Kind = DescriptionField::Kind;
+    auto& cell  = cursor.cell();
     auto& id    = cell.w.id;
-    auto& type  = cell.__type__();
-    if (!node) return { Kind::literal, id.__type__, type };
+    auto& key   = cursor.key();
+    auto& value = cursor.operand();
+    if (!cursor.node()) return { Kind::literal, key, value };
 
-    auto& pair = (*node)[id.value];
-    auto& key  = pair[id.key];
-    if (cell.isA(cell.w.std.Map)) {
-        return describeInput(key, argumentValue(pair[id.value]));
+    auto* member = cursor.member();
+    if (!member) return describeInput(key, value); // argument map
+    auto& info = cell.w.std.op.Member;
+    auto& role = (*member)[id.role];
+    if (&role == &info.Role.input) return describeInput(key, value);
+    if (&(*member)[id.relation] == &info.Relation.internal) return { Kind::internal, key, value };
+    if (&role == &info.Role.constVarValue && &value.__type__() == &cell.w.std.op.ConstVar) {
+        return { Kind::literal, key, value[id.value] };
     }
-
-    auto& value = cell[key];
-    if (&type == &cell.w.std.op.Call) {
-        if (&key == &id.parameters) return { Kind::internal, key, value };
-        if (&key == &id.method && &value.__type__() == &cell.w.std.op.ConstVar) {
-            return { Kind::literal, key, value[id.value] };
-        }
-        return { Kind::literal, key, value };
-    }
-
-    auto& member = pair[id.value];
-    auto& info   = cell.w.std.op.Member;
-    if (&member[id.role] == &info.Role.input) return describeInput(key, value);
-    if (&member[id.relation] == &info.Relation.internal) return { Kind::internal, key, value };
-    if (&member[id.role] == &info.Role.constVarValue) return { Kind::literal, key, value[id.value] };
     return { Kind::literal, key, value };
 }
 
@@ -572,18 +518,17 @@ bool visitDescription(CellI& cell, Visitor& visitor, const DescriptionPath* pare
     if (&cell.__type__() == &cell.w.std.ast.For && cell.has(cell.w.id.values)) {
         return visitor.forDefaults(cell);
     }
-    CellI* node = nullptr;
-    do {
-        auto field = describeMember(cell, node);
+    if (!visitor.field(describeMember(descriptionCursor(cell)), parent)) return false;
+    return visitOperands(cell, OperandCursor::View::Description, [&](const OperandCursor& cursor) {
+        auto field = describeMember(cursor);
         if (!visitor.field(field, parent)) return false;
         if (field.nested()) {
             DescriptionPath step { cell, field.key, parent };
             if (!visitDescription(field.value, visitor, &step)) return false;
             visitor.leave();
         }
-        node = nextDescriptionMember(cell, node);
-    } while (node);
-    return true;
+        return true;
+    });
 }
 } // namespace
 
@@ -1095,9 +1040,9 @@ void ToolFinder::SolverState::printAsDot()
         CellI& currentMemberName = stateNode.m_solverPointer.memberName();
         int i = 0;
         auto& cell = *stateNode.m_solverPointer.m_cellPtr;
-        CellI* memberNode = nullptr;
+        auto cursor = descriptionCursor(cell);
         do {
-            auto& memberName = descriptionMemberName(cell, memberNode);
+            auto& memberName = cursor.key();
             std::string memberNameStr = memberName.label();
             std::string bgcolor;
             if (&currentMemberName == &memberName) {
@@ -1143,8 +1088,7 @@ void ToolFinder::SolverState::printAsDot()
                     i++,
                     bgcolor, memberNameStr);
             }
-            memberNode = nextDescriptionMember(cell, memberNode);
-        } while (memberNode);
+        } while (cursor.next());
 
         ss << fmt::format(
             R"(
@@ -1289,7 +1233,7 @@ void matchDescriptionMember(SearchNode& node, ToolFinder::DescriptionKind kind)
         return;
     }
 
-    auto field = describeMember(cell, pointer.m_memberNodePtr);
+    auto field = describeMember(descriptionCursor(cell, pointer.m_memberNodePtr));
     if (field.kind == DescriptionField::Kind::literal) {
         node.checkKeyValue(field.key, field.value);
     } else if (field.kind == DescriptionField::Kind::internal) {
@@ -1365,13 +1309,13 @@ ToolFinder::SolverPointer::SolverPointer(SolverPointer* parent, CellI* cellPtr, 
 // ============================================================================
 CellI& ToolFinder::SolverPointer::memberName()
 {
-    return descriptionMemberName(*m_cellPtr, m_memberNodePtr);
+    return descriptionCursor(*m_cellPtr, m_memberNodePtr).key();
 }
 
 // ============================================================================
 CellI& ToolFinder::SolverPointer::memberValue()
 {
-    return describeMember(*m_cellPtr, m_memberNodePtr).value;
+    return describeMember(descriptionCursor(*m_cellPtr, m_memberNodePtr)).value;
 }
 
 // ============================================================================
@@ -1388,8 +1332,8 @@ ToolFinder::SolverPointer ToolFinder::SolverPointer::step(SolverStateNode& solve
     }
 
     for (auto* cursor = this; cursor; cursor = cursor->m_parent) {
-        auto* next = nextDescriptionMember(*cursor->m_cellPtr, cursor->m_memberNodePtr);
-        if (next) return { cursor->m_parent, cursor->m_cellPtr, next };
+        auto operand = descriptionCursor(*cursor->m_cellPtr, cursor->m_memberNodePtr);
+        if (operand.next()) return { cursor->m_parent, cursor->m_cellPtr, operand.node() };
         if (cursor->m_parent) ++popCount;
     }
     return {};
@@ -1763,16 +1707,17 @@ FoldingTarget findFoldingTarget(CellI& cell, const DescriptionPath* parent = nul
 {
     using Kind = DescriptionField::Kind;
     checkDescriptionPath(cell, parent);
-    auto* node = nextDescriptionMember(cell, nullptr);
-    bool allConstant = node != nullptr;
-    for (; node; node = nextDescriptionMember(cell, node)) {
-        auto field = describeMember(cell, node);
+    auto cursor = descriptionCursor(cell);
+    if (!cursor.first()) return {};
+    bool allConstant = true;
+    do {
+        auto field = describeMember(cursor);
         if (field.kind == Kind::expression) {
             DescriptionPath step { cell, field.key, parent };
             return findFoldingTarget(field.value, &step);
         }
         if (field.kind != Kind::constant) allConstant = false;
-    }
+    } while (cursor.next());
     if (!allConstant) return {};
     return { &cell, parent ? &parent->cell : nullptr, parent ? &parent->key : nullptr };
 }
@@ -1910,9 +1855,9 @@ std::list<ToolFinder::RecombineResult> ToolFinder::recombine(ToolIndex& permutat
         auto& parent = *pending.back();
         pending.pop_back();
         auto& cell = *parent.m_cellToRecombine;
-        CellI* node = nullptr;
-        while ((node = nextDescriptionMember(cell, node))) {
-            auto field = describeMember(cell, node);
+        auto cursor = descriptionCursor(cell);
+        while (cursor.next()) {
+            auto field = describeMember(cursor);
             if (field.kind != DescriptionField::Kind::expression) continue;
             recombineInfos.emplace_back(parent, field.key, field.value);
             recombineInfos.back().setParent();
@@ -2023,9 +1968,8 @@ void ToolFinder::buildTool(const BuildToolInfo& buildToolInfo)
                     panic("Unknown builder path item type!");
                 }
                 auto& key = pathItem[id.key];
-                if (currentValue.isA(std.Map)) {
-                    auto& pair = currentValue[id.index][key][id.value];
-                    valuePtr = &argumentValue(pair[id.value]);
+                if (CallArguments::isMap(currentValue)) {
+                    valuePtr = &CallArguments(currentValue).find(key);
                 } else {
                     valuePtr = &currentValue[key];
                 }

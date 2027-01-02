@@ -817,6 +817,7 @@ class StdLib : public Library
 {
 public:
     StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler);
+    void bindOperandStates();
 };
 
 } // namespace cells

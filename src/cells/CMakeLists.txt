@@ -20,6 +20,8 @@ add_library(cells-lib STATIC
     OpImpl.h
     OpActivator.cc
     OpActivator.h
+    OpTraversal.cc
+    OpTraversal.h
     StdLib.cc
     StdLib.h
     ToolFinder.cc

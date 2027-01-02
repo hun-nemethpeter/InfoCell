@@ -347,6 +347,17 @@ async function run(){
   if(key==='recursion'){
    const {edge,label}=graph(r);
    const get=(...names)=>names.reduce((i,k)=>edge(i,k),r.run.root);
+   // Follow the same schema edges used to suspend a recursive invocation.
+   function operandPhases(type){
+    const members=edge(r.types[type],'members'), result=[];
+    for(let n=edge(members,'first');n;n=edge(n,'next')){
+     const pair=edge(n,'value'), member=edge(pair,'value'), state=edge(member,'activationState');
+     if(state)result.push([label(edge(pair,'key')),label(state)]);
+    }
+    return result;
+   }
+   assert.deepEqual(operandPhases('Multiply'),[['lhs','Multiply::State::activateLhs'],['rhs','Multiply::State::activateRhs']]);
+   assert.deepEqual(operandPhases('Set'),[['cell','Set::State::activateCell'],['key','Set::State::activateKey'],['value','Set::State::activateValue']]);
    assert.equal(label(get('stack','value','input','input')),'4');
    assert.equal(label(get('stack','previous','value','input','input')),'5');
    r=send({steps:20000,stability:true});

@@ -15,6 +15,7 @@
 #include "cells/Cells.h"
 #include "cells/Compiler.h"
 #include "cells/OpActivator.h"
+#include "cells/OpTraversal.h"
 #include "tui/App.h"
 
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
@@ -838,6 +839,114 @@ TEST_F(CellTest, IndirectRecursiveCall)
     EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
 }
 
+TEST_F(CellTest, OperandCursorSeparatesConstructionFromDescription)
+{
+    using View = OperandCursor::View;
+    Object op(w, std.op.Set), target(w, std.op.Var), key(w, std.op.Var), value(w, std.op.Var);
+    op.set(id.value, value);
+    op.set(id.cell, target);
+    op.set(id.key, key);
+    op.set(id.state, std.op.Set.State.activateValue);
+    op.set(id.previous, id.emptyObject);
+
+    std::vector<CellI*> inputs, phases;
+    EXPECT_TRUE(visitOperands(op, View::Description, [&](const OperandCursor& cursor) {
+        inputs.push_back(&cursor.operand());
+        return true;
+    }));
+    EXPECT_EQ(inputs, (std::vector<CellI*> { &key, &value }));
+
+    auto& state = std.op.Set.State;
+    inputs.clear();
+    EXPECT_TRUE(visitOperands(op, View::Activation, [&](const OperandCursor& cursor) {
+        inputs.push_back(&cursor.operand());
+        phases.push_back(cursor.activationState());
+        return true;
+    }));
+    EXPECT_EQ(inputs, (std::vector<CellI*> { &target, &key, &value }));
+    EXPECT_EQ(phases, (std::vector<CellI*> { &state.activateCell, &state.activateKey, &state.activateValue }));
+
+    CellI* position = nullptr;
+    EXPECT_FALSE(visitOperands(op, View::Description, [&](const OperandCursor& cursor) {
+        position = cursor.node();
+        return false;
+    }));
+    ASSERT_NE(position, nullptr);
+    OperandCursor resumed(op, View::Description, position);
+    EXPECT_EQ(&resumed.key(), &id.key);
+    ASSERT_TRUE(resumed.next());
+    EXPECT_EQ(&resumed.key(), &id.value);
+    EXPECT_FALSE(resumed.next());
+    EXPECT_FALSE(resumed.next());
+    op.erase(id.key);
+    ASSERT_TRUE(resumed.first());
+    EXPECT_EQ(&resumed.operand(), &value);
+}
+
+TEST_F(CellTest, CallArgumentsUseSchemaOrMapOrder)
+{
+    auto& method = static_cast<Map&>(getStruct("test::TestStruct")[id.methods]).getValue(w.name("firstArg"));
+    auto& a = w.name("a");
+    auto& b = w.name("b");
+    Object type(w, std.Struct);
+    type.set(id.fullyQualifiedName, w.name("NamedParameters"));
+    type.set(id.members, method[id.parametersType][id.members]);
+    Object args(w, type);
+    Object self(w, std.op.Var), left(w, std.op.Var), right(w, std.op.Var);
+    args.set(b, right);
+    args.set(id.self, self);
+    args.set(a, left);
+    CallArguments typed(args);
+    EXPECT_EQ(&typed.receiver(), &self);
+    ASSERT_TRUE(typed.first());
+    EXPECT_EQ(&typed.key(), &id.self);
+    ASSERT_TRUE(typed.next());
+    EXPECT_EQ(&typed.operand(), &left);
+    EXPECT_EQ(&typed.find(a), &left);
+    args.erase(b);
+    ASSERT_TRUE(typed.next());
+    EXPECT_THROW(typed.operand(), const char*);
+    EXPECT_THROW(typed.find(b), const char*);
+
+    Map map(w, std.Cell, std.Cell);
+    map.add(b, right);
+    map.add(id.self, w.ast.parameterInit(id.self, self));
+    map.add(a, w.ast.parameterInit(a, left));
+    CallArguments mapped(map);
+    EXPECT_EQ(&mapped.receiver(), &self);
+    ASSERT_TRUE(mapped.next());
+    EXPECT_EQ(&mapped.operand(), &right);
+    CallArguments resumed(map, mapped.node());
+    ASSERT_TRUE(resumed.next());
+    EXPECT_EQ(&resumed.operand(), &self);
+    ASSERT_TRUE(resumed.next());
+    EXPECT_EQ(&resumed.operand(), &mapped.find(a));
+    EXPECT_EQ(&resumed.operand(), &left);
+    EXPECT_FALSE(resumed.next());
+}
+
+TEST_F(CellTest, WrappedCallArgumentsActivateTheOperand)
+{
+    Object caller(w, std.op.Function);
+    Object receiver(w, getStruct("test::TestStruct"));
+    auto& sum = w.op.add(w.op.const_(_1_), w.op.const_(_2_));
+    auto& call = w.op.call(w.op.const_(receiver), w.op.const_(w.name("firstArg")))
+                     (w.name("a"), sum)(w.name("b"), w.op.const_(_4_));
+    call.set(id.parentFunction, caller);
+
+    // Op::call stores ast::Parameter initializers in the argument map.
+    auto& wrapper = static_cast<Map&>(call[id.parameters]).getValue(w.name("a"));
+    ASSERT_EQ(&wrapper.__type__(), &std.ast.Parameter);
+    for (int i = 0; i < 2; ++i) {
+        sum.erase(id.value);
+        ASSERT_NO_THROW(call.runAsCall());
+        EXPECT_EQ(&sum[id.value], &_3_);
+        EXPECT_EQ(&call[id.value], &_3_);
+        EXPECT_EQ(&wrapper[id.value], &sum);
+        EXPECT_FALSE(caller.has(id.stack));
+    }
+}
+
 TEST_F(CellTest, StandaloneCallStack)
 {
     Object caller(w, std.op.Function), callee(w, std.op.Function);
@@ -973,6 +1082,11 @@ TEST_F(CellTest, SuspendedOperandsByPhase)
     binary(ops.GreaterThan);
     binary(ops.GreaterThanOrEqual);
 
+    // A type sharing the schema must work without its own activator branch.
+    Object customType(w, std.Struct);
+    customType.set(id.members, ops.Multiply[id.members]);
+    check(customType, ops.Multiply.State.activateRhs, id.lhs, id.rhs, 1);
+
     auto access = [&](auto& type) {
         check(type, type.State.activateCell, id.cell, id.key, 0);
         check(type, type.State.activateKey, id.cell, id.key, 1);
@@ -994,10 +1108,11 @@ TEST_F(CellTest, SuspendedCallArguments)
     args.set(id.self, receiver);
     args.set(w.name("a"), a);
     args.set(w.name("b"), b);
-    auto& cursor = args.membersList()[id.last];
-    ASSERT_EQ(&cursor[id.value][id.key], &w.name("b"));
+    Map wrapped(w, std.Cell, std.Cell);
+    wrapped.add(id.self, w.ast.parameterInit(id.self, receiver));
+    wrapped.add(w.name("a"), w.ast.parameterInit(w.name("a"), a));
+    wrapped.add(w.name("b"), w.ast.parameterInit(w.name("b"), b));
     call.set(id.method, method);
-    call.set(id.parameters, args);
     StateProbe probe(call);
     auto suspend = [&](CellI& phase) {
         call.set(id.state, phase);
@@ -1019,25 +1134,31 @@ TEST_F(CellTest, SuspendedCallArguments)
         records.clear();
     };
 
-    // During method evaluation there is no argument cursor yet.
-    suspend(ops.Call.State.activateParameters);
-    EXPECT_FALSE(method.has(id.value));
-    EXPECT_FALSE(receiver.has(id.value));
-    call.set(id.currentParam, cursor);
-    suspend(ops.Call.State.activateParameters);
-    EXPECT_EQ(&call[id.currentParam], &cursor);
-    EXPECT_EQ(&method[id.value], &w.name("firstArg"));
-    EXPECT_EQ(&receiver[id.value], &_1_);
-    EXPECT_EQ(&a[id.value], &_2_);
-    EXPECT_EQ(&b[id.value], &_4_);
+    auto check = [&](CellI& parameters, CellI& cursor) {
+        ASSERT_EQ(&cursor[id.value][id.key], &w.name("b"));
+        call.set(id.parameters, parameters);
+        // During method evaluation there is no argument cursor yet.
+        suspend(ops.Call.State.activateParameters);
+        EXPECT_FALSE(method.has(id.value));
+        EXPECT_FALSE(receiver.has(id.value));
+        call.set(id.currentParam, cursor);
+        suspend(ops.Call.State.activateParameters);
+        EXPECT_EQ(&call[id.currentParam], &cursor);
+        EXPECT_EQ(&method[id.value], &w.name("firstArg"));
+        EXPECT_EQ(&receiver[id.value], &_1_);
+        EXPECT_EQ(&a[id.value], &_2_);
+        EXPECT_EQ(&b[id.value], &_4_);
 
-    // Only the method and receiver are needed to resolve a named call on return.
-    call.erase(id.currentParam);
-    suspend(ops.Call.State.stackPop);
-    EXPECT_EQ(&method[id.value], &w.name("firstArg"));
-    EXPECT_EQ(&receiver[id.value], &_1_);
-    EXPECT_FALSE(a.has(id.value));
-    EXPECT_EQ(&b[id.value], &_4_);
+        // Only the method and receiver are needed to resolve a named call on return.
+        call.erase(id.currentParam);
+        suspend(ops.Call.State.stackPop);
+        EXPECT_EQ(&method[id.value], &w.name("firstArg"));
+        EXPECT_EQ(&receiver[id.value], &_1_);
+        EXPECT_FALSE(a.has(id.value));
+        EXPECT_EQ(&b[id.value], &_4_);
+    };
+    check(args, args.membersList()[id.last]);
+    check(wrapped, wrapped[id.list][id.last]);
 }
 
 TEST_F(CellTest, SuspendedCallStepAndActivate)

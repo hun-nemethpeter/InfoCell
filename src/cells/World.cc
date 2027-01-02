@@ -135,6 +135,7 @@ World::World(std::function<void()> loggerLevelInit) :
     m_initPhase        = InitPhase::Compiling;
     Compiler& compiler = *m_stdCompiler;
     compiler.compile(stdLib());
+    m_stdLib->bindOperandStates();
 
     globalScope.m_toolFinder  = &compiler.getToolFinder();
     m_initPhase               = InitPhase::FullyConstructed;

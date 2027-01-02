@@ -23,6 +23,7 @@ ID::ID(World& w) :
     directions(w),
     coordinates(w),
     __type__(w.name("__type__")),
+    activationState(w.name("activationState")),
     argument(w.name("argument")),
     associatedTypes(w.name("associatedTypes")),
     ast(w.name("ast")),
