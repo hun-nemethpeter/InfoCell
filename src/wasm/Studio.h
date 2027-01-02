@@ -21,7 +21,7 @@ class Studio
     };
     std::map<std::string, Primitive> primitives;
     std::map<std::string, std::unique_ptr<Index>> objects;
-    std::map<std::string, std::unique_ptr<Object>> unknowns;
+    std::map<std::pair<std::string, int>, std::unique_ptr<Object>> unknowns;
     std::map<std::string, Ast::Base*> sources;
     std::map<std::string, Json> results;
     std::map<Id, StudioEntry> entries;
@@ -49,6 +49,7 @@ class Studio
         size_t count = 0;
         bool control = false;
         bool promptBlock = true;
+        bool promptOnly = false;
         bool method = false;
         std::string parameter;
         bool unknown = false;
@@ -63,6 +64,13 @@ class Studio
         return true;
     }
 
+    static bool constant(const Json& node)
+    {
+        const auto& kind = node.at("kind");
+        return kind == "Number" || kind == "Bool" || kind == "Object" || kind == "Table"
+            || kind == "Key" || kind == "Reference";
+    }
+
     // Invalid combinations must never reach the compiler's internal assertions.
     void check(const Json& node, Syntax& syntax, unsigned depth, bool direct, bool statement = true) const
     {
@@ -74,7 +82,35 @@ class Studio
         if (!args.is_array()) throw std::invalid_argument("Expected arguments");
         const auto n = args.size();
         bool valid = false;
-        if (kind == "Function") {
+        if (!direct && (kind == "For" || kind == "VarDecl")) {
+            syntax.control = syntax.promptOnly = true;
+            if (!statement || !n || args[0].at("kind") != "Var")
+                throw std::invalid_argument("Expected a local variable declaration");
+            if (kind == "VarDecl") {
+                if (n > 2) throw std::invalid_argument("Invalid let initializer");
+            } else {
+                // For(variable, container, [Values(...)], [statement]).
+                // An absent list searches all headers. An empty list matches [].
+                if (n < 3 || n > 4) throw std::invalid_argument("Expected a loop body or defaults");
+                const bool defaults = args[2].at("kind") == "Values";
+                if (defaults) {
+                    const auto& items = args[2].at("args");
+                    if (!items.is_array() || ++syntax.count > 256)
+                        throw std::invalid_argument("Invalid loop defaults");
+                    const bool header = n == 3;
+                    if (header && !constant(args[1])) throw std::invalid_argument("Expected a constant container");
+                    for (const auto& item : items) {
+                        if (header && !constant(item)) throw std::invalid_argument("Expected constant defaults");
+                        check(item, syntax, depth + 2, false, false);
+                    }
+                } else if (n != 3) throw std::invalid_argument("Invalid loop body");
+                check(args[0], syntax, depth + 1, false, false);
+                check(args[1], syntax, depth + 1, false, false);
+                if (!defaults || n == 4) check(args.back(), syntax, depth + 1, false);
+                return;
+            }
+            valid = true;
+        } else if (kind == "Function") {
             syntax.control = syntax.method = true;
             syntax.promptBlock = false;
             syntax.parameter = node.at("parameter").get<std::string>();
@@ -96,7 +132,10 @@ class Studio
                 || (kind == "Return" && n <= 1) || (kind == "While" && n == 2);
         } else if (!n) {
             const auto& value = node.at("value");
-            if (kind == "Number") {
+            if (!direct && (kind == "Table" || kind == "Var")) {
+                syntax.promptOnly = true;
+                valid = kind == "Table" ? (value == "A" || value == "B") : validName(value.get<std::string>());
+            } else if (kind == "Number") {
                 valid = value.is_number_integer() && value >= std::numeric_limits<int>::min()
                     && value <= std::numeric_limits<int>::max();
             } else if (kind == "Bool") {
@@ -114,7 +153,11 @@ class Studio
                 const auto name = value.get<std::string>();
                 valid = !name.empty() && name.size() <= 128 && name.find('\0') == std::string::npos;
                 if (kind == "Key" || kind == "Parameter") valid = valid && validName(name);
-                if (kind == "UnknownVar") syntax.unknown = true;
+                if (kind == "UnknownVar") {
+                    syntax.unknown = true;
+                    if (node.contains("slot"))
+                        valid = valid && node.at("slot").is_number_integer() && (node.at("slot") == 1 || node.at("slot") == 2);
+                }
                 if (kind == "Parameter") {
                     valid = valid && name != "__type__" && name != "self"
                         && (!syntax.method || name == syntax.parameter);
@@ -126,19 +169,16 @@ class Studio
         for (const auto& child : args) check(child, syntax, depth + 1, direct, kind == "Block");
     }
 
-    CellI& literal(const std::string& kind, const Json& value)
+    CellI& literal(const std::string& kind, const Json& node)
     {
+        const auto& value = node.at("value");
         if (kind == "Number") return w.pools.numbers.get(value.get<int>());
         if (kind == "Bool") return w.toCellBool(value.get<bool>());
         if (kind == "FunctionRef" || kind == "Reference") return *w.registry.find(value.get<Id>());
         const auto name = value.get<std::string>();
         if (kind == "Key") return w.name(name);
-        if (kind == "UnknownVar") {
-            if (name == "X") return x;
-            auto& cell = unknowns[name];
-            if (!cell) cell = std::make_unique<Object>(w, w.std.Number, name);
-            return *cell;
-        }
+        if (kind == "UnknownVar") return unknown(name, node.value("slot", 1));
+        if (kind == "Table") return name == "A" ? tableA : tableB;
         if (name == "pixel") return pixel;
         auto& cell = objects[name];
         if (!cell) cell = std::make_unique<Index>(w, name);
@@ -158,6 +198,23 @@ class Studio
             owners.emplace(&fn, &owner);
             return fn;
         }
+        if (kind == "Var") return w.ast.var_(node.at("value").get<std::string>());
+        if (kind == "VarDecl") {
+            auto& variable = w.ast.var_(args[0].at("value").get<std::string>());
+            return args.size() == 1 ? w.ast.let_(variable) : w.ast.let_(variable, ast(args[1]));
+        }
+        if (kind == "For") {
+            auto& loop = w.ast.for_(ast(args[0])).in(ast(args[1]));
+            size_t body = 2;
+            if (args[2].at("kind") == "Values") {
+                auto& defaults = *new List(w, w.std.ast.Base);
+                for (const auto& item : args[2].at("args")) defaults.add(ast(item));
+                loop.values(defaults);
+                ++body;
+            }
+            if (body < args.size()) loop(ast(args[body]));
+            return loop;
+        }
         if (kind == "Self") return w.ast.self();
         if (kind == "Member") return w.ast.member(k.__type__);
         if (kind == "Call") return w.ast.call(ast(args[0]), node.at("method").get<std::string>())(k.key, ast(args[1]));
@@ -175,7 +232,7 @@ class Studio
         if (kind == "Return") return args.empty() ? w.ast.return_() : w.ast.return_(ast(args[0]));
         if (kind == "Parameter") return w.ast.parameter(w.name(node.at("value").get<std::string>()));
         if (args.empty()) {
-            auto& value = literal(kind, node.at("value"));
+            auto& value = literal(kind, node);
             if (kind == "UnknownVar") return w.ast.unknown_(value);
             return w.ast._(value);
         }
@@ -241,7 +298,7 @@ class Studio
             return ret;
         }
         if (args.empty()) {
-            auto& value = literal(kind, node.at("value"));
+            auto& value = literal(kind, node);
             if (kind != "UnknownVar") return w.op.const_(value);
             auto& unknown = w.op.unknown_(value);
             unknown.set(k.state, w.std.op.State.missingInput);
@@ -278,11 +335,31 @@ public:
     // Share named literals with the built-in ToolFinder examples.
     Object pixel;
     Object x;
+    Set tableA, tableB;
+
+    // Slots distinguish same-labelled captures. The lessons and the editor
+    // must use the exact same cells, including when a draft is recompiled.
+    Object& unknown(const std::string& name, int slot = 1)
+    {
+        if (name == "X" && slot == 1) return x;
+        auto& cell = unknowns[{name, slot}];
+        if (!cell) cell = std::make_unique<Object>(w, w.std.Number, name);
+        return *cell;
+    }
+
+    Json alternateUnknowns() const
+    {
+        Json ids = Json::array();
+        for (const auto& [key, cell] : unknowns) if (key.second == 2) ids.push_back(id(*cell));
+        return ids;
+    }
+
     std::unique_ptr<Library> library;
     Json inputs = Json::array();
 
     explicit Studio(World& world)
-        : w(world), k(w.id), pixel(w, w.arc.Color, "pixel"), x(w, w.std.Number, "X")
+        : w(world), k(w.id), pixel(w, w.arc.Color, "pixel"), x(w, w.std.Number, "X"),
+          tableA(w, w.std.Number, "A"), tableB(w, w.std.Number, "B")
     {
     }
 
@@ -333,6 +410,8 @@ public:
         check(tree, syntax, 1, direct);
         if (!direct && action != "ast" && action != "compile" && action != "compileAsPrompt")
             throw std::invalid_argument("Unknown studio action");
+        if (syntax.promptOnly && (action == "compile" || !syntax.promptBlock || !syntax.parameters.empty()))
+            throw std::invalid_argument("Local variables, tables and loops require prompt syntax");
         if (action == "compile" && syntax.unknown) throw std::invalid_argument("UnknownVar requires compileAsPrompt");
         if (action == "compileAsPrompt" && (!syntax.promptBlock || !syntax.parameters.empty()))
             throw std::invalid_argument("Control flow and parameters require compile");
@@ -376,17 +455,23 @@ public:
         }
         if (output) {
             result["op"] = id(*output);
-            const bool block = action == "compileAsPrompt" && syntax.control;
-            if (block) {
+            const bool prompt = action == "compileAsPrompt" && (syntax.control || syntax.promptOnly);
+            if (prompt) {
                 result["promptBlock"] = true;
-                result["finder"] = true;
-                inputs.push_back({{"id", id(*output)}, {"source", "studio"}, {"queryOnly", true}});
+                auto& type = output->__type__();
+                const bool loop = &type == &w.std.ast.For;
+                if (loop || &type == &w.std.ast.Block || type.has(k.primitiveTool)) {
+                    const bool header = loop && output->missing(k.statement);
+                    result["finder"] = true;
+                    inputs.push_back({{"id", id(*output)}, {"source", "studio"}, {"knowledgeOnly", true},
+                        {"queryOnly", syntax.control && !header}});
+                }
             } else if (!syntax.unknown) {
                 const auto root = syntax.control || !syntax.parameters.empty()
                     ? result.at("function").get<Id>() : id(*output);
                 entries.emplace(id(*output), StudioEntry{id(*output), root, syntax.parameters, syntax.parameter});
             }
-            if (!syntax.control && syntax.parameters.empty() && primitives.contains(tree.at("kind").get<std::string>())) {
+            if (!prompt && !syntax.control && syntax.parameters.empty() && primitives.contains(tree.at("kind").get<std::string>())) {
                 result["finder"] = true;
                 const bool equation = syntax.unknown && &output->__type__() == &w.std.op.Equal;
                 inputs.push_back({{"id", id(*output)}, {"source", "studio"}, {"equation", equation}});

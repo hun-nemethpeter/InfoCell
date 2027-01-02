@@ -431,6 +431,16 @@ async function run(){
   ['X=1,Y=5,Z=3','X=2,Y=7,Z=4'],['X=2,Y=7'],['','X=5'],['X=2'],['X=5'],['X=3','X=5'],['X=5'],['X=5,X=7']
  ];
  invalid({finderLesson:0});invalid({finderLesson:17});
+ const lessonDrafts=new Map();
+ function compileLesson(tree,facts,lesson){
+  const studioFacts=facts&&{lesson,facts};
+  return send({studio:{action:'compileAsPrompt',tree},studioFacts,snapshot:false}).studioResult
+ }
+ function runLesson(result,finder=result.finderId){
+  assert(result.finder && finder);
+  return solutionRows(operation('match',result.op,'knowledge',finder))
+ }
+ const assignments=rows=>rows.map(row=>row.solution).sort();
  const lessonIds=new Set();
  for(const [index,expected] of expectedLessons.entries()){
   const number=index+1;
@@ -450,6 +460,27 @@ async function run(){
    assert.deepEqual(solutionRows(again).map(row=>row.solution),expected);
    invalid({finder:{...req,action:'register'}})
   }
+  // The actual editor projection must preserve identity across a full
+  // round trip, including references in the facts and the loop headers.
+  const snapshot={...editor,...page,graph:e.snapshot()};
+  const tree=samples.project(snapshot,lesson.input);
+  const facts=page.finderInputs.filter(i=>i.lesson===number&&!i.query).map(i=>samples.project(snapshot,i.id));
+  lessonDrafts.set(number,{tree,facts,lesson});
+  const answer=compileLesson(tree,facts,number);
+  assert.equal(answer.factInputs.length,facts.length);
+  lessonDrafts.get(number).copy=answer.finderId;
+  if(number===16)assert.notEqual(answer.finderId,lessonDrafts.get(6).copy);
+  assert.notEqual(answer.finderId,lesson.finder);
+  assert.deepEqual(assignments(runLesson(answer)),expected,'Edited copy '+number);
+  const againstOriginal=runLesson(answer,lesson.finder);
+  assert.deepEqual(assignments(againstOriginal),expected,'Recompiled query '+number);
+  assert.deepEqual(againstOriginal.map(row=>row.entries),rows.map(row=>row.entries));
+  if(number===16){
+   const {edge}=graph(send({stability:true}));
+   const keys=id=>list(edge,edge(id,'asts')).map(expr=>edge(edge(expr,'rhs'),'value'));
+   assert.deepEqual(keys(answer.op),keys(lesson.input));
+   assert.notEqual(...keys(answer.op));
+  }
   if(number===5){
    invalid({finder:{...req,action:'serialize'}});
    invalid({finder:{...req,finder}});
@@ -461,6 +492,53 @@ async function run(){
    invalid({finder:{...req,input:both.op,action:'register'}})
   }
  }
+ const variable=name=>leaf('Var',name);
+ const {tree:local,lesson:letLesson}=lessonDrafts.get(12);
+ assert.equal(local.args[1].kind,'VarDecl');
+ local.args[1].args[1]=num(3);
+ local.args[2].args[1]=num(8);
+ assert.deepEqual(assignments(runLesson(compileLesson(local),letLesson.finder)),['X=2','X=3']);
+ const nested=lessonDrafts.get(15);
+ const outerLoop=nested.tree,innerLoop=outerLoop.args[2].args[0];
+ assert.equal(innerLoop.kind,'For');
+ innerLoop.args[0].value=innerLoop.args[2].args[0].args[1].value='j';
+ assert.deepEqual(assignments(runLesson(compileLesson(outerLoop),nested.lesson.finder)),['X=5']);
+ const {tree:loop,facts,lesson:loopLesson}=lessonDrafts.get(13);
+ const header=facts[0];
+ assert.equal(header.args[2].kind,'Values');
+ assert.deepEqual(header.args[2].args,[num(1),num(2)]);
+ header.args[2].args.pop();
+ const copy=compileLesson(loop,facts,13);
+ assert.deepEqual(assignments(runLesson(copy)),['X=3','X=5']);
+ assert.equal(compileLesson(loop,facts,13).finderId,copy.finderId);
+ assert.deepEqual(assignments(runLesson(copy,loopLesson.finder)),['X=5']);
+ const headerInput=compileLesson(header);
+ const headerTokens=operation('serialize',headerInput.op,'knowledge',copy.finderId);
+ assert(output(headerTokens).length);
+ assert.equal(runLesson(headerInput,copy.finderId).length,1);
+ invalid({finder:{finder:copy.finderId,action:'register',index:'consequences',input:headerInput.op}});
+ invalid({finder:{finder:copy.finderId,action:'register',index:'knowledge',input:copy.op}});
+ const explicit=structuredClone(loop);
+ explicit.args.splice(2,0,node('Values'));
+ assert.deepEqual(runLesson(compileLesson(explicit),loopLesson.finder),[]);
+ explicit.args[2].args.push(num(1),num(2));
+ assert.deepEqual(assignments(runLesson(compileLesson(explicit),loopLesson.finder)),['X=5']);
+ const same=structuredClone(lessonDrafts.get(16).tree);
+ delete same.args[1].args[1].slot;
+ assert.deepEqual(runLesson(compileLesson(same),lessonDrafts.get(16).lesson.finder),[]);
+ reject('compile',header);
+ reject('op',loop);
+ reject('compileAsPrompt',node('For',variable('i'),leaf('Table','A')));
+ reject('compileAsPrompt',node('For',num(1),leaf('Table','A'),fact));
+ reject('compileAsPrompt',node('For',variable('i'),leaf('Table','A'),node('Values',variable('i'))));
+ reject('compileAsPrompt',node('Equal',loop,num(1)));
+ reject('compileAsPrompt',node('VarDecl',num(1),num(2)));
+ reject('compileAsPrompt',node('Block',local.args[1],local.args[1]));
+ reject('compileAsPrompt',leaf('Table','C'));
+ reject('compileAsPrompt',{...leaf('UnknownVar','X'),slot:3});
+ invalid({studio:{action:'compileAsPrompt',tree:loop},studioFacts:{lesson:13,facts:[loop]}});
+ assert(send({stability:true}).stable);
+ console.log('PASS · AST round trips, edited facts, let, headers, nested loops, capture identity and validation');
  assert.equal(output(operation('match',compiled.op,'knowledge'))[0],liveEntry);
  console.log('PASS · 16 Match lessons, concrete bindings, original entries, prompt blocks, isolation and cleanup');
 }

@@ -67,7 +67,23 @@ Válassz példát a **ToolFinder** felső sorában. A tényekre kattintva még a
 
 A **Találatok** lista az összes érintett `ToolEntry` sejtet tartalmazza. A **Megoldások** sorban egy értékcsoportra kattintva a `MatchResult` sejt nyílik meg. Az `input` az eredeti lekérdezés. A `bindings → first → value` útvonalon egy `KVPair` sejthez jutsz, amelyben a `key` az ismeretlen azonosítósejtje, a `value` a konkrét érték. Az `entries` az adott megoldáshoz tartozó bejegyzések listája. A **Logikai nézet** kiemeli az igazoló ágakat, a **Mind** visszaállítja az összes találatot. A következő művelet lecseréli a kimeneti sejteket.
 
-Az oktatópéldák külön, csak olvasható keresőkben futnak. A **Példány** listából visszaválaszthatod a saját keresődet. Saját lekérdezéshez regisztrálj külön tényeket a **Tudás** fülön. A **Minták** közül az AST-szerkesztőben válaszd a `{ pixel.green = X · pixel.blue = X }` blokkot. A **compileAsPrompt → ToolFinder → Match** mindkét feltételt ugyanazzal az X-szel ellenőrzi. Az 1–6. oktatópélda bemenete az **AST / OP → AST → Bemenet másolása** gombbal is szerkeszthető.
+### Oktatópéldák szerkesztése az AST nézetben
+
+Nyisd meg az **AST / OP → AST → 16 oktatópélda** listát. A ToolFinder bemenete melletti **AST / OP** gombbal is ide jutsz. A **Szerkesztés** listában a kérdést és az egyes tényeket is kiválaszthatod. A gráf fölötti kifejezésben egy változóra, táblára vagy értékre kattintva rögtön a hozzá tartozó sejtet szerkesztheted.
+
+- A **compileAsPrompt** a kiválasztott részt fordítja le. Az eredmény azonosítójára kattintva bejárhatod a lefordított sejteket. A példák lokális változói és ciklusai a prompt részei.
+- A **Kérdés a ToolFinderbe** a kérdést fordítja le, majd megnyitja a Tudás fülön. Indítsd el a **Match** műveletet. Ha csak a kérdést írod át, az eredeti tényekkel kereshetsz. Ha tényt is módosítasz, a szerkesztő a példa összes tényét a módosításokkal együtt külön ToolFinderbe regisztrálja ugyanabban a Worldben.
+- A módosított részt pont jelzi. Az **Eredeti** gomb a kiválasztott részt állítja vissza. Minden résznek saját visszavonási előzménye van a World újraépítéséig.
+
+| Példa | Módosítás | Várt eredmény |
+| --- | --- | --- |
+| 12. | Az utolsó feltételt írd át `A[i] = 7` helyett `A[i] = 8` alakra. | `X = 3`. Nevezd át a `let` változóját is, és figyeld meg a hivatkozását az A táblában. |
+| 13. | Az első tényben az `[1, 2]` listából töröld a második értéket. | Az `X = 3` és az `X = 5` is illeszkedik. Az eredeti példa továbbra is csak 5-öt ad. |
+| 14. | A kérdésben az **Értéklista**, majd az **Érték** gombokkal add meg az 1-et és a 2-t. | Csak a teljes fejléc illeszkedik. A kifejezetten megadott `[]` üres fejlécet keres. Az összes fejléc kereséséhez töröld az egész listát. |
+| 15. | Nevezd át a belső ciklusváltozót `j`-re. | A belső feltétel `B[j] = X` lesz. A külső `A[i] = X` marad. |
+| 16. | A második X sorszámát állítsd ₂-ről ₁-re. | A közös ismeretlennek egyszerre kellene 5-nek és 7-nek lennie. Nincs megoldás. |
+
+Új promptot a sejttípus menüjéből építhetsz. A **let · VarDecl** lokális változót deklarál, a **Var** hivatkozik rá, a **for · For** ciklust hoz létre. A fejlécnek lehet rendezett értéklistája törzs nélkül. A törzzsel rendelkező ciklusból az értéklista elhagyható. A **Table** az A és B tábla eredeti sejtjei közül választ.
 
 ## Futtatási modell
 

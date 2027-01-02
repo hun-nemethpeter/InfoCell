@@ -175,4 +175,22 @@ Use `matchResults(query)` for the solution list alone or `matchEntries(query, ki
 
 Each example loads a separate read-only finder in the current World. Use **Instance** to return to your own data. The next Serialize, Register or Match operation replaces the previous output cells, including any pins to those results.
 
+### Edit a lesson in the AST view {#edit-lessons}
+
+Open **AST / OP → AST → 16 guided examples**. You can also click **AST / OP** beside a ToolFinder input. Use **Edit** to select the query or any fact. Click a variable, table or literal in the expression above the graph to reach its cell.
+
+- **compileAsPrompt** compiles the selected part. Select its result ID to inspect the compiled cells. The local variables and loops in these exercises are prompt constructs.
+- **Query in ToolFinder** compiles the query and opens it in Knowledge. Click **Match**. A change to the query alone uses the original facts. If you edit a fact, the editor registers the complete set of edited facts in a separate ToolFinder in this World.
+- A dot marks a changed part. **Restore** resets that part. Each part keeps its own undo history until you rebuild the World.
+
+| Example | Edit | Expected result |
+| --- | --- | --- |
+| 12 | Change the last condition from `A[i] = 7` to `A[i] = 8`. | `X = 3`. Rename the variable declared by `let` and follow its use in A. |
+| 13 | In the first fact remove the second value from `[1, 2]`. | `X = 3` and `X = 5` both match. The original still gives only 5. |
+| 14 | In the query add **Defaults** with two **Value** cells, 1 and 2. | Only the full header matches. An explicit `[]` selects an empty header. Remove the entire list to search all headers again. |
+| 15 | Rename the inner loop variable to `j`. | The inner condition becomes `B[j] = X`. The outer one remains `A[i] = X`. |
+| 16 | Change the second X from slot ₂ to ₁. | One shared unknown would have to equal both 5 and 7. There is no solution. |
+
+To make a new prompt, use the cell type menu. **let · VarDecl** declares a local, **Var** reads one, and **for · For** creates a loop. A header can have an ordered list of values and no body. A loop with a body can omit the list. Use **Table** to select A or B by cell identity.
+
 [Back to Get](./index.md)

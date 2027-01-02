@@ -1,5 +1,5 @@
 #pragma once
-#include "Program.h"
+#include "Studio.h"
 #include "cells/Compiler.h"
 #include "cells/ToolFinder.h"
 
@@ -10,10 +10,7 @@ namespace infocell::web {
 class FinderLessons
 {
     World& w;
-    CellI& pixel;
-    CellI& x;
-    Object y, z, otherX, any;
-    Set s, t;
+    Studio& studio;
     std::unique_ptr<Compiler> compiler;
 
     struct Lesson
@@ -45,12 +42,14 @@ class FinderLessons
                 {"finder", w.registry.id(&lesson.finder)}, {"query", query},
                 {"queryOnly", query && (&cell.__type__() == &w.std.ast.Block || &cell.__type__() == &w.std.ast.For)}});
         };
-        auto& X = a.unknown_(x);
-        auto& Y = a.unknown_(y);
-        auto& Z = a.unknown_(z);
+        auto& s = studio.tableA;
+        auto& t = studio.tableB;
+        auto& X = a.unknown_(studio.x);
+        auto& Y = a.unknown_(studio.unknown("Y"));
+        auto& Z = a.unknown_(studio.unknown("Z"));
         auto n = [&](int v) -> Expr& { return a._(w.pools.numbers.get(v)); };
         auto color = [&](CellI& key, Expr& value) -> Expr& {
-            return a.equal(a.get(a._(pixel), a._(key)), value);
+            return a.equal(a.get(a._(studio.pixel), a._(key)), value);
         };
         auto channel = [&](CellI& key, int value) {
             add(color(key, n(value)), "pixel." + key.label() + " = " + std::to_string(value));
@@ -83,7 +82,7 @@ class FinderLessons
             channel(k.blue, 7);
             if (number == 5) channel(k.green, 7);
             if (number == 16) {
-                add(a.block(color(k.green, X), color(k.blue, a.unknown_(otherX))),
+                add(a.block(color(k.green, X), color(k.blue, a.unknown_(studio.unknown("X", 2)))),
                     "pixel.green = X₁ ∧ pixel.blue = X₂", true);
             } else {
                 add(a.block(color(k.green, X), color(k.blue, X)), "pixel.green = X ∧ pixel.blue = X", true);
@@ -112,7 +111,7 @@ class FinderLessons
             break;
         case 11:
             channel(k.green, 5);
-            add(color(k.green, a.unknown_(any)), "pixel.green = *");
+            add(color(k.green, a.unknown_(studio.unknown("*"))), "pixel.green = *");
             add(color(k.green, X), "pixel.green = X", true);
             break;
         case 12:
@@ -145,10 +144,7 @@ class FinderLessons
     }
 
 public:
-    FinderLessons(World& w, CellI& pixel, CellI& x) :
-        w(w), pixel(pixel), x(x), y(w, w.std.Number, "Y"), z(w, w.std.Number, "Z"),
-        otherX(w, w.std.Number, "X"), any(w, w.std.Number, "*"),
-        s(w, w.std.Number, "A"), t(w, w.std.Number, "B") {}
+    FinderLessons(World& w, Studio& studio) : w(w), studio(studio) {}
 
     Json load(int number)
     {

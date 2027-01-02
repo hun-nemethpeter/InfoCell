@@ -55,16 +55,16 @@ class FinderLab
     }
 
 public:
-    FinderLab(World& world, CellI& pixel, CellI& x)
-        : w(world), k(w.id), lessons(w, pixel, x)
+    FinderLab(World& world, Studio& studio)
+        : w(world), k(w.id), lessons(w, studio)
     {
-        auto& object = make<Op::ConstVar>(pixel);
+        auto& object = make<Op::ConstVar>(studio.pixel);
         auto& green = make<Op::ConstVar>(k.green);
         auto& get = make<Op::Get>(object, green);
         auto& five = make<Op::ConstVar>(w._5_);
         auto& seven = make<Op::ConstVar>(w._7_);
         auto& two = make<Op::ConstVar>(w._2_);
-        auto& unknown = make<Op::UnknownVar>(x);
+        auto& unknown = make<Op::UnknownVar>(studio.x);
         auto sample = [&](CellI& cell, const char* name, bool equation = false) {
             cell.label(name);
             samples.push_back({{"id", w.registry.id(&cell)}, {"source", "sample"}, {"equation", equation}});
@@ -126,6 +126,8 @@ public:
             throw std::invalid_argument("Invalid ToolFinder input");
         if (input->contains("finder") && input->at("finder") != w.registry.id(finder))
             throw std::invalid_argument("Input belongs to another lesson");
+        if (input->value("knowledgeOnly", false) && kind != Kind::knowledge)
+            throw std::invalid_argument("Select Knowledge for this prompt");
         if (input->value("queryOnly", false) && (action != "match" || kind != Kind::knowledge))
             throw std::invalid_argument("Select Match in Knowledge");
         if (action == "register" && lessons.owns(finder))

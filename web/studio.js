@@ -43,11 +43,12 @@ function studioSamples(ast){
    node('Erase',pixel(),key()))
  }
 }
-function studioExpression(node,brief=false){
+function studioExpression(node,brief=false,leafText,path='r'){
  const {kind,value,args}=node;
  const param=brief&&argumentName(node);
  if(param)return brief==='statement'?(param==='self'?'self':'$'+param):'input.'+param;
- const a=args.map(child=>studioExpression(child,brief));
+ if(leafText&&value!==undefined)return leafText(node,path);
+ const a=args.map((child,i)=>studioExpression(child,brief,leafText,path+'.'+i));
  if(!kind)return '…';
  if(kind==='Function')return 'fn Index::'+node.name+'('+node.parameter+': Cell) '+a[0];
  if(kind==='Self')return 'self';
@@ -56,13 +57,56 @@ function studioExpression(node,brief=false){
  if(kind==='FunctionRef')return value?'fn #'+value:'fn';
  if(kind==='Reference')return nameOf(value)+' #'+value;
  if(kind==='Parameter')return '$'+value;
+ if(kind==='UnknownVar'&&node.slot===2)return value+'₂';
+ if(kind==='VarDecl')return 'let '+a[0]+(a.length>1?' = '+a[1]:'');
+ if(kind==='Values')return '['+a.join(', ')+']';
+ if(kind==='For'){
+  const defaults=args[2]?.kind==='Values',body=defaults?a[3]:a[2];
+  return 'for '+a[0]+(defaults?' = '+a[2]:'')+' in '+a[1]+(body?' '+(args.at(-1).kind==='Block'?body:'{ '+body+' }'):'')
+ }
  if(value!==undefined)return String(value);
  const op={Equal:'=',NotEqual:'≠',Add:'+',Subtract:'−',Multiply:'×',Divide:'÷',LessThan:'<',GreaterThan:'>',
   LessThanOrEqual:'≤',GreaterThanOrEqual:'≥',And:'∧',Or:'∨',Same:'≡',NotSame:'≢'}[kind];
  if(op)return a.map((v,i)=>args[i].args.length&&args[i].kind!=='Get'?'('+v+')':v).join(' '+op+' ');
- if(kind==='Get')return a[0]+'.'+a[1];
+ if(kind==='Get')return args[1].kind==='Key'?a[0]+'.'+a[1]:a[0]+'['+a[1]+']';
  if(kind==='Block')return '{ '+a.join(' · ')+' }';
  return kind+'('+a.join(', ')+')'
+}
+
+// A rename follows the declaration visible at each occurrence in the draft.
+// Initializers and loop inputs see the outer scope. Only the body sees the binder.
+function studioLocals(root){
+ const references=new Map();
+ let issue='';
+ function visit(node,scope){
+  const {kind,args}=node;
+  if(kind==='Var'){
+   const declaration=scope.get(node.value);
+   if(declaration)references.set(node,declaration);
+   else issue ||= L('Nincs látható lokális változó','No visible local variable')+' · '+node.value;
+  }else if(kind==='Block'){
+   const inner=new Map(scope),declared=new Set();
+   for(const child of args){
+    if(child.kind==='VarDecl'){
+     const [local,initializer]=child.args;
+     if(initializer)visit(initializer,inner);
+     if(declared.has(local.value))issue ||= L('Ismételt deklaráció','Duplicate declaration')+' · '+local.value;
+     declared.add(local.value);
+     inner.set(local.value,local)
+    }else visit(child,inner)
+   }
+  }else if(kind==='For'){
+   const [local,container,third]=args;
+   visit(container,scope);
+   if(third?.kind==='Values')visit(third,scope);
+   const body=args[third?.kind==='Values'?3:2];
+   if(body)visit(body,new Map(scope).set(local.value,local))
+  }else if(kind==='VarDecl'){
+   if(args[1])visit(args[1],scope)
+  }else args.forEach(n=>visit(n,scope))
+ }
+ visit(root,new Map());
+ return {references,issue}
 }
 
 // Read the actual OP graph, including compiler-generated Get chains and
@@ -79,6 +123,8 @@ function studioProjection(root,ids){
   if(!id||++count>9*256||depth>40)throw Error(L('A gráf túl nagy vagy hiányos.','Graph too large or incomplete.'));
   const type=typeOf(id),value=getEdge(id,'value'),child=key=>read(getEdge(id,key),depth+1);
   if(type===types.ConstVar){
+   const table=Object.keys(session.studioTables||{}).find(name=>session.studioTables[name]===value);
+   if(table)return studioLeaf('Table',table);
    if(typeOf(value)===types.Function)return studioLeaf('FunctionRef',value);
    if(value===trueId||value===falseId)return studioLeaf('Bool',value===trueId);
    if(session.studioRefs.includes(value))return studioLeaf('Reference',value);
@@ -87,7 +133,23 @@ function studioProjection(root,ids){
   }
   if(['ast::Parameter','ast::Self','ast::Member','ast::Return'].includes(label(type)))
    return studioLeaf('UnknownVar',label(getEdge(id,'key'))||label(type).slice(5));
-  if(label(type)==='op::UnknownVar')return studioLeaf('UnknownVar',label(value));
+  if(label(type)==='op::UnknownVar'){
+   const unknown=studioLeaf('UnknownVar',label(value));
+   if(session.studioAlternates?.includes(value))unknown.slot=2;
+   return unknown
+  }
+  if(label(type)==='op::Var'){
+   const name=getEdge(getEdge(id,'symbol'),'name');
+   return studioLeaf('Var',label(name)||label(id))
+  }
+  if(label(type)==='ast::VarDecl')return studioNode('VarDecl',child('variable'),...(value?[child('value')]:[]));
+  if(label(type)==='ast::For'){
+   const loop=studioNode('For',child('variable'),child('container'));
+   const values=getEdge(id,'values');
+   if(values)loop.args.push(studioNode('Values',...listValues(values,257).map(v=>read(v,depth+2))));
+   if(getEdge(id,'statement'))loop.args.push(child('statement'));
+   return loop
+  }
   if(type===types.Function){
    const parameters=getEdge(id,'parameters');
    const param=edgesOf(parameters).find(([key])=>key!==session.keys.self);
@@ -131,6 +193,8 @@ function showStudio(title,input,root){
  const schema=session.studioTypes;
  const draftFor=ast=>({tree:studioSamples(ast).fact,undo:[],redo:[],selected:'r',scale:1});
  const state=session.studio??={mode:'ast',ast:draftFor(true),op:draftFor(false),titles:new Map(),records:new Map()};
+ state.exercises??=new Map();
+ const lessons=matchLessons();
  const edit=L('Sejttípus módosítása','Change cell type'),empty=L('Válassz típust','Choose type');
  const undo=L('Visszavonás','Undo'),redo=L('Mégis','Redo');
  const inputId=input?.id;
@@ -141,6 +205,7 @@ function showStudio(title,input,root){
     <div class="tfModes"><button id="stAst">AST</button><button id="stOp">OP</button></div>
     <button class="outline" id="stNew">${icon('blank',16)}${L('Új','New')}</button>
     <select id="stSample" aria-label="${L('Minták','Examples')}"></select>
+    <select id="stLesson" aria-label="${L('Oktatópéldák','Guided examples')}"></select>
     ${inputId?'<button class="outline" id="stImport">'+icon('load',16)+L('Bemenet másolása','Copy input')+'</button>':''}
     <div class="stTools">
      <button id="stUndo" title="${undo} (Ctrl+Z)" aria-label="${undo}">${icon('undo',16)}</button>
@@ -152,6 +217,13 @@ function showStudio(title,input,root){
      <button class="outline" id="stCompile" data-action="compile">compile</button>
      <button class="primary" id="stPrompt" data-action="compileAsPrompt">compileAsPrompt ${icon('arrow',15)}</button>
     </div>
+   </div>
+   <div id="stExercise" hidden>
+    <div><b id="stTopic"></b><span id="stQuestion"></span></div>
+    <label for="stPart">${L('Szerkesztés','Edit')}</label>
+    <select id="stPart"></select>
+    <button id="stRestore" title="${L('A kiválasztott rész eredeti állapota','Restore the selected part')}">${icon('undo',14)} ${L('Eredeti','Restore')}</button>
+    <button id="stTry" class="primary">${L('Kérdés a ToolFinderbe','Query in ToolFinder')} ${icon('arrow',14)}</button>
    </div>
    <div class="stLine"><strong id="stMode"></strong><code id="stExpr"></code><small id="stCount"></small></div>
    <div id="stBindings" hidden>
@@ -191,14 +263,82 @@ function showStudio(title,input,root){
  }
  $('stArg').oninput=e=>{binding.key=e.target.value;refresh()};
  $('stPresent').onchange=e=>{binding.present=e.target.checked;refresh()};
- let draft,ast,paths,edited;
+ let draft,ast,paths,edited,exercise;
+ const lessonMenu=$('stLesson'),partMenu=$('stPart');
+ lessonMenu.add(new Option(lessons.length+L(' oktatópélda…',' guided examples…'),'0'));
+ lessons.forEach(([title],i)=>lessonMenu.add(new Option((i+1)+'. '+title,i+1)));
+ // All parts come from the live prompt graph. Keep a separate history for
+ // each part, including a pristine draft for restoration and comparison.
+ const syntax=({folded,args,...data})=>({...data,args:args.map(syntax)});
+ const changed=part=>JSON.stringify(syntax(part.tree))!==part.initial;
+ function selectExercise(number,id){
+  let book=state.exercises.get(number);
+  if(!book){
+   const inputs=session.finderInputs.filter(i=>i.lesson===number).sort((a,b)=>b.query-a.query);
+   const parts=inputs.map(item=>{
+    const tree=studioProjection(item.id);
+    return {tree,initial:JSON.stringify(syntax(tree)),id:item.id,undo:[],redo:[],selected:'r',scale:1}
+   });
+   book={number,parts,part:0,finder:inputs[0].finder};
+   state.exercises.set(number,book)
+  }
+  if(id)book.part=Math.max(0,book.parts.findIndex(p=>p.id===id));
+  state.exercise=book;
+  state.mode='ast'
+ }
+ async function loadExercise(number){
+  if(!number){delete state.exercise;render(true);return}
+  panel.inert=true;panel.setAttribute('aria-busy',true);
+  try{
+   if(!session.finderInputs.some(i=>i.lesson===number)){
+    msg.textContent=L('Példa betöltése…','Loading example…');
+    if(!await request({finderLesson:number})||!panel.isConnected||!dlg.open)return
+   }
+   selectExercise(number);render(true)
+  }catch(err){
+   lessonMenu.value=exercise?.number||0;
+   msg.textContent=err.message
+  }finally{panel.inert=false;panel.setAttribute('aria-busy',false)}
+ }
+ function showExercise(){
+  lessonMenu.hidden=!ast;
+  lessonMenu.value=exercise?.number||0;
+  $('stExercise').hidden=!exercise;
+  if($('stImport'))$('stImport').hidden=input?.lesson?exercise?.number!==input.lesson:!!exercise;
+  if(!exercise)return;
+  const {number,part,parts}=exercise;
+  const [title,question]=lessons[number-1];
+  $('stTopic').textContent=number+'. '+title;
+  $('stQuestion').textContent=question;
+  partMenu.replaceChildren(...parts.map((d,i)=>new Option(
+    (changed(d)?'● ':'')+(i?L('Tény ','Fact ')+i:L('Kérdés','Query'))+' · '+studioExpression(d.tree),i)));
+  partMenu.value=part;
+  partMenu.title=partMenu.selectedOptions[0].text;
+  $('stRestore').disabled=!changed(draft);
+  $('stTry').title=parts.slice(1).some(changed)?
+   L('A módosított tények saját ToolFinderbe kerülnek.','Edited facts open in a separate ToolFinder.'):
+   L('A kérdés az eredeti tényekkel nyílik meg.','Open the query with the original facts.')
+ }
+ function exitExercise(){
+  if(!exercise)return;
+  delete state.exercise;
+  render()
+ }
  const isCall=kind=>Object.hasOwn(schema,kind);
  function typeName(kind){
   if(ast&&isCall(kind))return 'ast::Call';
+  if(kind==='VarDecl')return 'ast::VarDecl · let';
+  if(kind==='Values')return 'List · values';
+  if(kind==='Table')return 'ast::ConstVar';
   const constant=kind==='FunctionRef'||Object.hasOwn(values,kind)&&!['UnknownVar','Parameter'].includes(kind);
   return state.mode+'::'+(constant?'ConstVar':kind)
  }
  function fresh(kind){
+  if(kind==='Table')return studioLeaf('Table','A');
+  if(kind==='Var')return studioLeaf('Var','i');
+  if(kind==='VarDecl')return studioNode(kind,fresh('Var'),studioLeaf('Number',0));
+  if(kind==='For')return studioNode(kind,fresh('Var'),fresh('Table'),
+   studioNode('Equal',studioNode('Get',fresh('Table'),fresh('Var')),fresh('UnknownVar')));
   if(kind==='Function')return indexMethod(studioNode('Block',studioNode('')));
   if(kind==='Self')return studioNode('Self');
   if(kind==='Member')return studioLeaf('Member','__type__');
@@ -217,15 +357,21 @@ function showStudio(title,input,root){
  function choices(wrap,path){
   const group=(title,kinds)=>'<optgroup label="'+title+'">'+kinds.map(k=>option(k)).join('')+'</optgroup>';
   const method=path==='r'?['Function']:[];
+  const local=ast&&!isMethod()?'<optgroup label="'+L('Prompt és lokális változók','Prompt and locals')+'">'+
+   (wrap?'':option('Var','Var')+option('Table',L('Table · tábla','Table')))+
+   option('VarDecl','let · VarDecl')+option('For','for · For')+'</optgroup>':'';
   if(isMethod()&&path!=='r')method.push(...(ast?['Self','Member']:[]),'Call');
   return (method.length&&!wrap?group(L('Metódus','Method'),method):'')+
    (wrap?'':group(L('Értékek','Values'),Object.keys(values).filter(k=>ast||k!=='Parameter')))+
-   group(L('Műveletek','Operations'),Object.keys(schema))+group(L('Vezérlés','Control flow'),flow)
+   group(L('Műveletek','Operations'),Object.keys(schema))+group(L('Vezérlés','Control flow'),flow)+local
  }
  function slots(node){
   const {kind,args}=node;
   if(kind==='Function')return [ast?'instructions':'op'];
   if(kind==='Call')return ['self','key'];
+  if(kind==='VarDecl')return ['variable','value'];
+  if(kind==='Values')return args.map((_,i)=>'values['+i+']');
+  if(kind==='For')return ['variable','container',...(args[2]?.kind==='Values'?['values']:[]),'statement'];
   if(isCall(kind))return schema[kind].map(f=>f[state.mode]);
   if(kind==='Block')return args.map((_,i)=>ast?'asts['+i+']':i?'next · '+(i+1):'input');
   if(kind==='If')return ['condition','then','else'];
@@ -236,6 +382,10 @@ function showStudio(title,input,root){
   paths.set(path,{node,parent,index});
   node.args.forEach((child,i)=>indexTree(child,path+'.'+i,node,i))
  }
+ function fixedSlot(path){
+  const {node,parent,index}=paths.get(path);
+  return node.kind==='Values'||index===0&&['For','VarDecl'].includes(parent?.kind)
+ }
  function card(node,path){
   const {kind,args,value}=node,leaf=value!==undefined;
   const header=kind?typeName(kind):empty;
@@ -243,10 +393,10 @@ function showStudio(title,input,root){
   const [ink,tint]=tone(visual);
   const toggle=args.length?'<button data-fold="'+path+'" aria-expanded="'+!node.folded+'" title="'+L('Ág nyitása vagy zárása','Expand or collapse branch')+'">'+icon(node.folded?'plus':'minus',14)+'</button>':
    '<button data-pick="'+path+'" title="'+L('Kijelölés','Select cell')+'">'+icon('edit',14)+'</button>';
-  const select=`<select class="stType" data-type="${path}" aria-label="${edit} · ${esc(header)}">
+  const select=fixedSlot(path)?'':`<select class="stType" data-type="${path}" aria-label="${edit} · ${esc(header)}">
    ${option('',empty)}${kind==='FunctionRef'?option(kind):''}${choices(false,path)}</select>`;
   let html=`<div class="stCell" data-path="${path}"><div class="stHead" style="--opInk:${ink};--opTint:${tint}">
-   <label title="${edit}">${icon(kinds[visual].icon,16)}<span>${esc(header)}</span>${icon('chevron',14)}${select}</label>
+   <label title="${edit}">${icon(kinds[visual].icon,16)}<span>${esc(header)}</span>${select?icon('chevron',14):''}${select}</label>
    ${toggle}</div>`;
   if(node.folded)return html+'<button class="stSummary" data-fold="'+path+'">'+esc(studioExpression(node,true))+'</button></div>';
   if(kind==='Function')html+=`
@@ -260,23 +410,31 @@ function showStudio(title,input,root){
    const data='data-literal="'+path+'" aria-label="'+kind+'"';
    const input=kind==='Number'?'type="number" step="1"':'type="text" maxlength="60"';
    const field=kind==='Bool'?'<select '+data+'>'+option('true')+option('false')+'</select>':
+    kind==='Table'?'<select '+data+'>'+['A','B'].map(t=>option(t,t+' · #'+session.studioTables[t])).join('')+'</select>':
     kind==='Reference'?'<select '+data+'>'+session.studioRefs.map(id=>option(id,nameOf(id)+' #'+id)).join('')+'</select>':
     kind==='Member'?'<b>__type__</b>':
     kind==='FunctionRef'?(value?'<button data-explore="'+value+'">fn #'+value+'</button>':'<b>fn</b>'):
     '<input '+data+' '+input+' value="'+esc(value)+'" spellcheck="false">';
    const key=kind==='Parameter'||kind==='Member'?'key':kind==='UnknownVar'?'name':kind==='FunctionRef'?'value':kind==='Reference'?'ref':kind;
-   html+='<div class="stValue" data-kind="'+kind+'"><span>'+key+'</span>'+field+'</div>'
+   const identity=kind==='UnknownVar'?'<select class="stIdentity" data-identity="'+path+'" aria-label="'+
+    L('Azonos nevű ismeretlen sorszáma','Identity for this name')+'" title="'+
+    L('Azonos név és sorszám ugyanazt a sejtet jelöli.','Same name and number refer to the same cell.')+'">'+
+    '<option value="1">₁</option><option value="2" '+(node.slot===2?'selected':'')+'>₂</option></select>':'';
+   html+='<div class="stValue" data-kind="'+kind+'"><span>'+key+'</span>'+field+identity+'</div>'
   }
   const names=slots(node);
   args.forEach((child,i)=>{
    const key=path+'.'+i;
-   const remove=kind==='Block'||kind==='If'&&i===2||kind==='Return';
-   const order=kind==='Block'&&i>0?'<button data-up="'+key+'" title="'+L('Előre','Move up')+'">↑</button>':'';
+   const list=kind==='Block'||kind==='Values';
+   const remove=list||kind==='If'&&i===2||kind==='Return'||kind==='VarDecl'&&i===1||kind==='For'&&i>=2;
+   const order=list&&i>0?'<button data-up="'+key+'" title="'+L('Előre','Move up')+'">↑</button>':'';
    html+='<div class="stSlot"><span>'+names[i]+(kind==='Block'&&!ast?'<small>op::Activate.input</small>':'')+'</span>'+
     order+(remove?'<button data-drop="'+key+'" title="'+L('Eltávolítás','Remove')+'">'+icon('minus',14)+'</button>':'')+
     '</div><div class="stLink">'+card(child,key)+'</div>'
   });
-  const add=kind==='Block'?L('Utasítás','Statement'):kind==='If'&&args.length===2?'else':kind==='Return'&&!args.length?names[0]:'';
+  if(kind==='For'&&args[2]?.kind!=='Values')html+='<button class="stAdd" data-defaults="'+path+'">'+icon('plus',13)+L('Értéklista','Defaults')+'</button>';
+  const add=kind==='Values'?L('Érték','Value'):kind==='VarDecl'&&args.length===1?'value':
+   kind==='For'&&(args.length===2||args.length===3&&args[2].kind==='Values')?L('Ciklustörzs','Loop body'):kind==='Block'?L('Utasítás','Statement'):kind==='If'&&args.length===2?'else':kind==='Return'&&!args.length?names[0]:'';
   if(add)html+='<button class="stAdd" data-add="'+path+'">'+icon('plus',13)+add+'</button>';
   return html+'</div>'
  }
@@ -286,10 +444,14 @@ function showStudio(title,input,root){
   tree.querySelector('[data-path="'+path+'"]').classList.add('stChosen');
   const {node,parent}=paths.get(path);
   const title=node.kind||empty;
+  if(fixedSlot(path)){
+   $('stSelection').textContent=title+' · '+(node.kind==='Var'?L('Deklaráció','Declaration'):L('Sorrendben bejárt értékek','Ordered defaults'));
+   return
+  }
   $('stSelection').innerHTML='<b>'+esc(title)+'</b>'+
    (node.kind==='Function'?'':'<select id="stWrap" aria-label="'+L('Köré építés','Wrap in')+'">'+option('',L('Köré építés…','Wrap in…'))+choices(true)+'</select>')+
    (node.args.length>0&&node.kind!=='Function'?'<select id="stLift" aria-label="'+L('Kiemelés','Keep child')+'">'+option('',L('Kiemelés…','Keep child…'))+slots(node).slice(0,node.args.length).map((s,i)=>option(i,s)).join('')+'</select>':'')+
-   (node.args.length===2&&node.kind!=='Call'?'<button id="stSwap">'+L('Csere','Swap')+'</button>':'')+
+   (node.args.length===2&&!['Call','VarDecl','For'].includes(node.kind)?'<button id="stSwap">'+L('Csere','Swap')+'</button>':'')+
    (parent?'<button id="stRoot">'+L('Gyökérhez','To root')+'</button>':'')+
    '<button id="stClear" title="'+L('Részfa törlése','Clear subtree')+'">'+icon('trash',15)+'</button>'
  }
@@ -306,6 +468,16 @@ function showStudio(title,input,root){
  // Keep each statement reachable even when its operands extend off screen.
  function expression(){
   const root=draft.tree,body=root.args[0],line=$('stExpr');
+  if(exercise&&!isMethod()){
+   // Render only constant syntax outside the controls. Leaf text may be user input.
+   const twins=new Set(Array.from(paths.values()).filter(v=>v.node.slot===2).map(v=>v.node.value));
+   line.innerHTML=studioExpression(root,false,(node,path)=>{
+    const suffix=node.kind==='UnknownVar'&&!node.slot&&twins.has(node.value)?'₁':'';
+    return '<button data-operand="'+path+'" data-kind="'+node.kind+'" title="'+
+     esc(L('Szerkesztés','Edit')+' · '+typeName(node.kind))+'">'+esc(studioExpression(node)+suffix||'…')+'</button>'
+   });
+   return
+  }
   if(!isMethod()||body.kind!=='Block'){
    line.textContent=studioExpression(root);return
   }
@@ -319,7 +491,7 @@ function showStudio(title,input,root){
  }
  function refresh(){
   const nodes=Array.from(paths.values(),v=>v.node);
-  inputs();
+  inputs();showExercise();
   const invalidKey=!ast&&isMethod()&&(!binding.key.trim()||['other','__type__'].includes(binding.key));
   const invalidMethod=isMethod()&&(!draft.tree.name.trim()||!draft.tree.parameter.trim()||
    ['self','__type__'].includes(draft.tree.parameter)||nodes.some(n=>
@@ -330,19 +502,28 @@ function showStudio(title,input,root){
   const control=isMethod()||nodes.some(n=>flow.includes(n.kind)||n.kind==='Parameter'),unknown=nodes.some(n=>n.kind==='UnknownVar');
   $('stUndo').disabled=!draft.undo.length;
   $('stRedo').disabled=!draft.redo.length;
-  $('stCompile').disabled=invalid||unknown;
+  const promptOnly=ast&&nodes.some(n=>['Var','VarDecl','For','Table'].includes(n.kind));
   const requiresFunction=Array.from(paths.values()).some(({node,parent})=>
-   node.kind==='Parameter'||flow.slice(1).includes(node.kind)||node.kind==='Block'&&parent&&parent.kind!=='Block');
-  $('stPrompt').disabled=invalid||isMethod()||requiresFunction;
-  $('stBuild').disabled=invalid;
+   node.kind==='Parameter'||flow.slice(1).includes(node.kind)||node.kind==='Block'&&parent&&!['Block','For'].includes(parent.kind));
+  const incomplete=nodes.some(n=>n.kind==='For'&&n.args.length<3);
+  const localIssue=promptOnly&&studioLocals(draft.tree).issue;
+  $('stCompile').disabled=invalid||unknown||promptOnly;
+  $('stPrompt').disabled=invalid||isMethod()||requiresFunction||incomplete||!!localIssue;
+  $('stBuild').disabled=invalid||incomplete||promptOnly&&requiresFunction;
+  $('stTry').disabled=$('stPrompt').disabled;
   $('stCount').textContent=nodes.length+L(' sejt',' cells');
   expression();
   const r=draft.result;
-  msg.className=invalid?'stWarning':'';
+  msg.className=invalid||localIssue||incomplete?'stWarning':'';
   msg.textContent=invalidKey?L('A próbakulcs nem lehet üres, „other” vagy „__type__”.','Choose a nonempty key other than “other” or “__type__”.'):
    invalidMethod?L('Ellenőrizd a nevet, a paraméterhivatkozásokat és a Call self bemenetét (Member).','Check the name, parameter references and the Call self operand (Member).'):
    invalid?L('Töltsd ki a hiányzó mezőket. A számok 32 bites egészek.','Complete all fields. Numbers must be 32-bit integers.'):
+   incomplete?L('Adj a for ciklushoz törzset vagy értéklistát.','Add a body or an ordered list of values to for.'):
+   localIssue?localIssue:
    r?L('Elkészült. A sejteket az azonosítójukra kattintva vizsgálhatod meg.','Ready. Select an ID to inspect its cell.'):
+   exercise&&exercise.parts.slice(1).some(changed)?L('A Kérdés a ToolFinderbe a szerkesztett tényekből saját keresőt készít.','Query in ToolFinder uses a separate finder for the edited facts.'):
+   exercise?.number===16?L('Az X melletti sorszámmal összekötheted vagy különválaszthatod a két ismeretlent.','Change the number beside X to link or separate the unknowns.'):
+   promptOnly?L('A deklaráció átnevezése követi a hatókört. A compileAsPrompt a kijelölt részt fordítja.','Renaming a declaration respects its scope. compileAsPrompt compiles the selected part.'):
    ast&&unknown&&(isMethod()||requiresFunction)?L('Az UnknownVar csak promptban, a vezérlés és a Parameter csak függvényben fordítható.','UnknownVar needs a prompt. Control flow and Parameter need a function.'):
    ast&&!requiresFunction&&!isMethod()&&draft.tree.kind==='Block'?L('A compileAsPrompt a blokk feltételeit közös ismeretlenekkel illeszti a ToolFinderben.','Use compileAsPrompt to match the block’s conditions with shared unknowns in ToolFinder.'):
    ast&&unknown?L('Az UnknownVar fordításához válaszd a compileAsPrompt gombot.','Use compileAsPrompt for UnknownVar.'):
@@ -358,7 +539,9 @@ function showStudio(title,input,root){
     (r.finder?'<button class="primary" id="stFinder">ToolFinder '+icon('arrow',15)+'</button>':''):''
  }
  function render(auto=false){
-  draft=state[state.mode];ast=state.mode==='ast';
+  ast=state.mode==='ast';
+  exercise=ast&&state.exercise;
+  draft=exercise?exercise.parts[exercise.part]:state[state.mode];
   panel.dataset.mode=state.mode;
   $('stAst').setAttribute('aria-pressed',ast);$('stOp').setAttribute('aria-pressed',!ast);
   $('stMode').textContent=ast?'AST':'OP';
@@ -404,24 +587,40 @@ function showStudio(title,input,root){
  }
  function updateLiteral(el){
   if(draft.selected!==el.dataset.literal)select(el.dataset.literal);
-  const {node}=paths.get(el.dataset.literal);
+  const {node,parent,index}=paths.get(el.dataset.literal);
+  if(node.kind==='Var'&&index===0&&['For','VarDecl'].includes(parent?.kind)){
+   if(edited!==el){
+    const refs=studioLocals(draft.tree).references;
+    el.localRefs=Array.from(paths).filter(([,item])=>refs.get(item.node)===node)
+   }
+  }
   if(edited!==el){save(draft);edited=el}
+  for(const [path,{node:ref}] of el.localRefs||[]){
+   ref.value=el.value;
+   const field=tree.querySelector('[data-literal="'+path+'"]');
+   if(field)field.value=el.value
+  }
   node.value=node.kind==='Bool'?el.value==='true':node.kind==='Number'||node.kind==='Reference'?(el.value===''?'':Number(el.value)):el.value;
   refresh()
  }
- async function run(action){
+ async function run(action,tryQuery=false){
   panel.inert=true;panel.setAttribute('aria-busy',true);
   msg.textContent=L('Sejtek létrehozása és gráffrissítés…','Creating cells and reading graph…');
   try{
-   // Collapse is a view preference, not part of a program or cache key.
-   const syntax=({folded,args,...data})=>({...data,args:args.map(syntax)});
-   const response=await request({studio:{action,tree:syntax(draft.tree)}});
+   const target=tryQuery?exercise.parts[0]:draft;
+   const facts=tryQuery?exercise.parts.slice(1):[];
+   const requestData={studio:{action,tree:syntax(target.tree)}};
+   if(facts.some(changed))requestData.studioFacts={lesson:exercise.number,facts:facts.map(part=>syntax(part.tree))};
+   const response=await request(requestData);
    if(!response)return;
    const r=response.studioResult;
-   draft.result=r;
-   if(r.ast)state.records.set(r.ast,{mode:'ast',tree:structuredClone(draft.tree),result:r});
-   if(r.finder)state.titles.set(r.op,studioExpression(draft.tree));
-   if(ast&&r.op&&!r.promptBlock){
+   if(tryQuery&&!r.finder)throw Error(L('A kérdéshez feltétel vagy ciklus szükséges.','The query needs a condition or loop.'));
+   target.result=r;
+   if(r.ast)state.records.set(r.ast,{mode:'ast',tree:structuredClone(target.tree),result:r});
+   if(r.finder)state.titles.set(r.op,studioExpression(target.tree));
+   r.factInputs?.forEach((id,i)=>state.titles.set(id,studioExpression(facts[i].tree)));
+   const keepAst=r.promptBlock||exercise&&action==='compileAsPrompt';
+   if(ast&&r.op&&!keepAst){
     const compiled=studioProjection(isMethod()?r.function:r.op);
     // Keep compiler-generated frame access paths legible on first open.
     function compact(n){
@@ -433,13 +632,16 @@ function showStudio(title,input,root){
     Object.assign(state.op,{tree:compiled,selected:'r',result:r});
     state.mode='op'
    }
-   if(r.promptBlock)state.records.set(r.op,state.records.get(r.ast));
+   if(keepAst&&r.op)state.records.set(r.op,state.records.get(r.ast));
    else if(r.op){
     const record={mode:'op',tree:structuredClone(state.op.tree),result:r};
     state.records.set(r.op,record);
     if(r.function)state.records.set(r.function,record)
    }
-   if(panel.isConnected&&dlg.open)render(true)
+   if(panel.isConnected&&dlg.open){
+    if(tryQuery)useFinder(r);
+    else render(true)
+   }
   }catch(err){
    msg.className='stWarning';
    msg.textContent=err.message==='Unknown char!'?L('A kulcs vagy a paraméternév nem támogatott karaktert tartalmaz.','A key or parameter contains an unsupported character.'):err.message
@@ -466,11 +668,17 @@ function showStudio(title,input,root){
     'Append these cells to the existing program. Editing starts a new World and clears the current drafts, pinned cells and custom ToolFinders.'),
    L('Hozzáadás','Append'),()=>{dlg.close();loadGraph(next)})
  }
- function useFinder(){
-  const id=draft.result.op;
+ function useFinder(result=draft.result){
+  const id=result.op;
   const ui=session.finderUI??={index:'knowledge',detail:false};
   const item=session.finderInputs.find(i=>i.id===id);
-  if(item.queryOnly||ui.index==='solvers'&&!item.equation)ui.index='knowledge';
+  if(exercise){
+   ui.finder=result.finderId&&exercise.parts.slice(1).some(changed)?result.finderId:exercise.finder;
+   ui.detail=false;
+   ui.index='knowledge';
+   state.handoff={id,finder:ui.finder,exercise,part:exercise.parts.findIndex(d=>d.result===result)}
+  }
+  if(item.knowledgeOnly||item.queryOnly||ui.index==='solvers'&&!item.equation)ui.index='knowledge';
   ui.inputs??={};
   if(ui.index==='knowledge'&&session.finderInputs.some(i=>i.source==='lesson'&&i.finder===ui.finder))ui.lessonInput=id;
   else{
@@ -501,9 +709,19 @@ function showStudio(title,input,root){
  };
  panel.onchange=e=>{
   const el=e.target,path=draft.selected,{node}=paths.get(path);
+  if(el===lessonMenu)return loadExercise(+el.value);
+  if(el===partMenu){exercise.part=+el.value;render(true);return}
   if(el.id==='stSample'&&el.value){
-   if(el.value.startsWith('#'))importInput(+el.value.slice(1));
-   else change('r',studioSamples(ast)[el.value],true)
+   const sample=el.value;
+   exitExercise();
+   if(sample.startsWith('#'))importInput(+sample.slice(1));
+   else change('r',studioSamples(ast)[sample],true)
+  }
+  if(el.dataset.identity){
+   const key=el.dataset.identity;
+   const replacement={...paths.get(key).node};
+   if(el.value==='2')replacement.slot=2;else delete replacement.slot;
+   return change(key,replacement)
   }
   if(el.dataset.method){
    const key=el.dataset.method;
@@ -517,12 +735,16 @@ function showStudio(title,input,root){
   }
   if(el.id==='stWrap'&&el.value){
    const wrapper=fresh(el.value);
-   wrapper.args[0]=node;change(path,wrapper)
+   const slot=wrapper.kind==='For'?2:wrapper.kind==='VarDecl'?1:0;
+   wrapper.args[slot]=node;change(path,wrapper)
   }
   if(el.id==='stLift'&&el.value!=='')change(path,node.args[+el.value])
  };
  function importInput(id){
   try{
+   if(!ast&&id===inputId&&(input.knowledgeOnly||input.queryOnly)){
+    state.mode='ast';render()
+   }
    change('r',studioProjection(id),true);
    if(id===inputId&&input.tool)msg.textContent=L('Az eszközleírás paraméterei itt UnknownVar sejtek.','Tool parameters are represented here as UnknownVar cells.')
   }catch(err){msg.textContent=err.message}
@@ -535,6 +757,20 @@ function showStudio(title,input,root){
    return
   }
   const d=b.dataset,path=draft.selected,{node}=paths.get(path);
+  if(d.operand){
+   for(let p=d.operand;p.includes('.');){
+    p=p.slice(0,p.lastIndexOf('.'));
+    delete paths.get(p).node.folded
+   }
+   draft.selected=d.operand;
+   render();
+   const field=tree.querySelector('[data-literal="'+d.operand+'"]');
+   if(field){
+    field.scrollIntoView({block:'center',inline:'center'});
+    field.focus({preventScroll:true})
+   }
+   return
+  }
   if(d.statement){
    if(d.statement!=='r')draft.tree.folded=draft.tree.args[0].folded=false;
    draft.selected=d.statement;render();
@@ -549,9 +785,14 @@ function showStudio(title,input,root){
    item.folded=!item.folded;draft.selected=d.fold;render();
    return
   }
+  if(d.defaults){
+   const copy=structuredClone(paths.get(d.defaults).node);
+   copy.args.splice(2,0,studioNode('Values'));
+   return change(d.defaults,copy)
+  }
   if(d.add){
    const copy=structuredClone(paths.get(d.add).node);
-   copy.args.push(studioNode(''));change(d.add,copy);
+   copy.args.push(copy.kind==='Values'?studioLeaf('Number',0):studioNode(''));change(d.add,copy);
    const child=d.add+'.'+(copy.args.length-1);
    if(paths.has(child)){select(child);tree.querySelector('.stChosen>.stHead').scrollIntoView({block:'nearest',inline:'nearest'})}
    return
@@ -565,7 +806,9 @@ function showStudio(title,input,root){
   }
   switch(b.id){
    case 'stAst':case 'stOp':state.mode=b.id==='stAst'?'ast':'op';render();break;
-   case 'stNew':change('r',studioNode(''),true);break;
+   case 'stRestore':change('r',JSON.parse(draft.initial),true);break;
+   case 'stTry':return run('compileAsPrompt',true);
+   case 'stNew':exitExercise();change('r',studioNode(''),true);break;
    case 'stUndo':history(false);break;
    case 'stRedo':history(true);break;
    case 'stSwap':change(path,studioNode(node.kind,...node.args.slice().reverse()));break;
@@ -575,10 +818,17 @@ function showStudio(title,input,root){
    case 'stPlus':zoom(draft.scale+.1);break;
    case 'stScale':zoom(1);break;
    case 'stFit':fit();break;
-   case 'stFinder':useFinder();break;
+   case 'stFinder':
+    if(exercise&&exercise.part===0&&exercise.parts.slice(1).some(changed))return run('compileAsPrompt',true);
+    useFinder();break;
    case 'stCanvas':return openOnCanvas();
    case 'stCopy':addToProgram();break;
-   case 'stImport':importInput(inputId);break
+   case 'stImport':
+    if(input.lesson){
+     selectExercise(input.lesson,inputId);render();
+     change('r',JSON.parse(draft.initial),true)
+    }else importInput(inputId);
+    break
   }
  };
  panel.onkeydown=e=>{
@@ -586,6 +836,12 @@ function showStudio(title,input,root){
    e.preventDefault();history(e.shiftKey||e.key.toLowerCase()==='y')
   }
  };
+ if(input?.lesson)selectExercise(input.lesson,inputId);
+ else if(inputId&&state.handoff?.id===inputId&&state.handoff.finder===session.finderUI?.finder){
+  state.exercise=state.handoff.exercise;
+  state.exercise.part=Math.max(0,state.handoff.part);
+  state.mode='ast'
+ }else if(inputId||root)delete state.exercise;
  if(root&&state.records.has(root)){
   const record=state.records.get(root);
   state.mode=record.mode;
@@ -601,7 +857,7 @@ function showStudio(title,input,root){
 
 function studioVisual(kind){
  if(Object.hasOwn(kinds,kind))return kind;
- return ({Member:'Key',Parameter:'Var',FunctionRef:'Function',Reference:'ConstVar',UnknownVar:'Var'})[kind]||'Object'
+ return ({Table:'Object',For:'While',VarDecl:'Var',Values:'Object',Member:'Key',Parameter:'Var',FunctionRef:'Function',Reference:'ConstVar',UnknownVar:'Var'})[kind]||'Object'
 }
 
 // Keep the native control as a keyboard and older-browser fallback.

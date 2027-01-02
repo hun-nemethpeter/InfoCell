@@ -149,7 +149,7 @@ function showToolFinder(){
   if(kind==='knowledge')group(L('Oktatópélda','Guided example'),
    inputs.filter(i=>i.source==='lesson'&&i.finder===state.finder).sort((a,b)=>b.query-a.query));
   group(L('Eszközleírások','Tool descriptions'),inputs.filter(i=>i.source===kind));
-  group('AST / OP',inputs.filter(i=>i.source==='studio'&&(!i.queryOnly||kind==='knowledge')&&(kind!=='solvers'||i.equation)));
+  group('AST / OP',inputs.filter(i=>i.source==='studio'&&(!(i.knowledgeOnly||i.queryOnly)||kind==='knowledge')&&(kind!=='solvers'||i.equation)));
   group(L('Példák','Examples'),inputs.filter(i=>i.source==='sample'&&(kind!=='solvers'||i.equation)));
   if(kind!=='solvers')group(L('Szerkesztett program','Editor program'),inputs.filter(i=>i.source==='editor'));
   const preferred=kind==='consequences'?'op::Set':'op::Get';
@@ -176,12 +176,8 @@ function showToolFinder(){
   $('tfBefore').setAttribute('aria-pressed',before);
   $('tfAfter').setAttribute('aria-pressed',!!state.comparison&&!before);
   input.disabled=before;
-  // Only the pixel exercises round-trip through the editor by name.
-  // Importing table identities, local scopes or two different X cells would
-  // silently change the meaning of the query.
-  const inspectOnly=item?.lesson>6;
-  $('tfEdit').disabled=before||inspectOnly;
-  $('tfEdit').title=inspectOnly?L('A példa eredeti sejtjeit a kocka ikonnal vizsgálhatod meg.','Use the cube to inspect the original cells in this example.'):'';
+  $('tfEdit').disabled=before||!item;
+  $('tfEdit').title=item?.lesson?L('Szerkesztés az AST nézetben','Edit in AST view'):'';
   const hint=before?L('Az előző állapotot látod. Az Utána gombbal térhetsz vissza.','Viewing the previous state. Select After to return.') :
    lesson?L('A példa tényei rögzítettek. Saját tények felvételéhez nyiss új, üres ToolFindert.','Lesson facts are fixed. Create an empty ToolFinder to register your own facts.') :
    item?.queryOnly?L('A blokk feltételeit a Match együtt vizsgálja.','Match evaluates all the conditions in the block together.') :
@@ -264,7 +260,7 @@ function showToolFinder(){
     marked.add(node.id);
     for(const n of pathOf(node))folded.delete(n.parent.id);
     const tool=getEdge(node.entry,'tool'),effect=getEdge(node.entry,'effect');
-    const text=tool?nameOf(tool):label(effect)||'ToolEntry';
+    const text=tool?nameOf(tool):session.studio?.titles.get(effect)||label(effect)||'ToolEntry';
     items+='<button data-hit="'+node.id+'" title="ToolEntry #'+node.entry+'">'+esc(text)+' <small>#'+node.entry+'</small></button>'
    }
   }

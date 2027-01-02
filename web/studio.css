@@ -125,3 +125,44 @@ dialog:has(#studio) .scroll{padding:0}
 #liveRoot{background:#d4f3e8;font:650 .81rem var(--mono)}
 #liveExit{margin-left:auto;background:white;border-color:#96c9b9}
 @container(max-width:520px){#liveHint{display:none}}
+/* Guided AST drafts share the tree editor and keep independent undo history. */
+#studio #stLesson{width:205px;background-color:#f0f6ff;color:#184695;border-color:#bbcef5;font-weight:600}
+#stExercise:not([hidden]){display:grid;grid-template-columns:minmax(210px,1fr) auto minmax(210px,30%) auto auto;align-items:center;gap:8px;flex-shrink:0;background:#eef5ff;padding:10px 18px;font-size:.81rem;line-height:1.45;color:#294469}
+#stExercise b{display:block;color:#1547bd}
+#stExercise label{font-weight:600}
+#stExercise button,#stExercise select{height:34px;font-size:.8rem}
+#stExercise select{font-family:var(--mono);text-overflow:ellipsis}
+#stExercise #stRestore{background:#fff;border:1px solid #cbdbf3;color:#234b95}
+#studio .stValue .stIdentity{flex:0 0 52px;font:700 1.15rem var(--mono);padding-left:12px;color:#6641aa;background-color:#f3eeff}
+#studio .stValue[data-kind=Var] input{color:#00634c;background:#e6f8f2}
+#studio .stValue[data-kind=Table] select{color:#80530a;background-color:#fff7d9}
+#studio #stLesson[hidden],#studio #stExercise[hidden]{display:none}
+#studio .stHead label:not(:has(select)){cursor:default}
+#studio .stHead label:not(:has(select)):hover{background:transparent}
+@media(max-width:1110px){
+ #stExercise:not([hidden]){grid-template-columns:auto minmax(130px,1fr) auto auto;padding:8px 12px}
+ #stExercise>div{grid-column:1/-1}
+ #stTopic{display:inline;margin-right:8px}
+}
+@media(max-width:680px){
+ #studio #stLesson{width:148px;padding-right:24px;flex:auto}
+ #stExercise:not([hidden]){padding:7px;gap:5px;grid-template-columns:minmax(0,1fr) auto;font-size:.74rem}
+ #stExercise label{display:none}
+ #stExercise button,#stExercise select{font-size:.73rem;padding-block:4px;height:30px}
+ #stExercise #stTry{grid-column:1/-1}
+ #studio:has(#stExercise:not([hidden])) #stView{min-height:270px}
+}
+#stExpr [data-operand]{display:inline;padding:3px 4px;line-height:1.9;letter-spacing:normal;background:#edf4ff;color:#154cb4;border-radius:4px;font-size:inherit}
+#stExpr [data-kind=UnknownVar]{color:#684198;background:#f3eeff}
+#stExpr [data-kind=Var]{color:#00634c;background:#e6f8f2}
+#stExpr [data-kind=Table]{color:#80530a;background:#fff7d9}
+#stExpr [data-operand]:hover{box-shadow:0 0 0 1px currentColor}
+#studio:has(#stExercise:not([hidden])) .stLink{padding-block:7px}
+@media(max-width:680px){
+ #studio .stBar .stTools{order:1}
+ #studio #stLesson,#studio #stImport{order:2}
+ #studio .stActions{order:3}
+ #studio:has(#stExercise:not([hidden])) #stCount{display:none}
+ #studio:has(#stExercise:not([hidden])) #stExpr{white-space:normal;max-height:4.2em;overflow-wrap:anywhere}
+ #stExercise #stQuestion{font-size:.72rem}
+}

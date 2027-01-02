@@ -28,9 +28,44 @@ struct Engine {
     std::unique_ptr<TestLibrary> tests;
     // Keep standalone finders alive in this World, independently of the editor program.
     Studio studio{w};
-    FinderLab finderLab{w, studio.pixel, studio.x};
+    FinderLab finderLab{w, studio};
     std::vector<std::unique_ptr<ToolFinder>> finders;
+    std::map<std::pair<int, std::vector<Id>>, Id> factCopies;
     Id id(CellI& c) { return w.registry.id(&c); }
+
+    // Build an editable knowledge index only after every fact has compiled.
+    // Re-running a query with unchanged facts keeps the same finder.
+    void copyFacts(const Json& edit, Json& result) {
+        const auto number = edit.at("lesson").get<int>();
+        const auto& facts = edit.at("facts");
+        if (!facts.is_array() || facts.empty() || facts.size() > 16)
+            throw std::invalid_argument("Invalid lesson fact list");
+        finderLab.loadLesson(number);
+        std::vector<Id> inputs;
+        for (const auto& tree : facts) {
+            auto fact = studio.run(*program, {{"action","compileAsPrompt"},{"tree",tree}});
+            if (!fact.value("finder", false)) throw std::invalid_argument("Expected a fact");
+            auto input = fact.at("op").get<Id>();
+            auto& cell = *w.registry.find(input);
+            if (!cell.__type__().has(w.id.primitiveTool)
+                && !(&cell.__type__() == &w.std.ast.For && cell.missing(w.id.statement)))
+                throw std::invalid_argument("Expected one fact or a loop header");
+            inputs.push_back(input);
+        }
+        // Two lessons may start with identical facts. Registrations made in
+        // one personal copy must not affect another exercise.
+        auto key = std::make_pair(number, inputs);
+        auto it = factCopies.find(key);
+        if (it == factCopies.end()) {
+            auto finder = std::make_unique<ToolFinder>(w);
+            for (auto input : inputs) finder->addPrompt(*w.registry.find(input));
+            finder->label("Match " + std::to_string(number) + " · ToolFinder " + std::to_string(finders.size() + 1));
+            finders.push_back(std::move(finder));
+            it = factCopies.emplace(std::move(key), id(*finders.back())).first;
+        }
+        result["finderId"] = it->second;
+        result["factInputs"] = inputs;
+    }
 
     Json checks() {
         if (!tests) tests=std::make_unique<TestLibrary>(w);
@@ -175,6 +210,7 @@ struct Engine {
             program->build(req.at("build"));
             out["studioTypes"] = studio.schema(*program);
             out["studioRefs"] = studio.programReferences();
+            out["studioTables"] = {{"A",id(studio.tableA)},{"B",id(studio.tableB)}};
             out["aliases"]=program->aliases;
             for(auto& [key,v]:program->types) out["types"][key]=id(*v);
             for(auto& key:req.at("keys"))out["keys"][key.get<std::string>()]=id(w.name(key));
@@ -185,6 +221,11 @@ struct Engine {
         if (req.contains("studio")) {
             if (!program) throw std::runtime_error("No program");
             out["studioResult"] = studio.run(*program, req.at("studio"));
+            if (req.contains("studioFacts")) {
+                if (req.at("studio").at("action") != "compileAsPrompt" || !out["studioResult"].value("finder", false))
+                    throw std::invalid_argument("Expected a lesson query");
+                copyFacts(req.at("studioFacts"), out["studioResult"]);
+            }
         }
         if (req.contains("finderLesson")) {
             out["lesson"] = finderLab.loadLesson(req.at("finderLesson").get<int>());
@@ -248,6 +289,7 @@ struct Engine {
             out["labels"]=graph.labels;
             out["typeKey"]=id(w.id.__type__);
             out["finderType"] = id(w.std.ToolFinder);
+            out["studioAlternates"] = studio.alternateUnknowns();
             out["libraries"] = { id(w.stdLib()), id(w.arcLib()) };
             if (studio.library) out["libraries"].push_back(id(*studio.library));
             if (tests) out["libraries"].push_back(id(tests->lib));

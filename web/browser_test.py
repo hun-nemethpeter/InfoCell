@@ -445,6 +445,87 @@ with sync_playwright() as pw:
         page.click("#cancel")
         page.set_viewport_size({"width": 1380, "height": 900})
         print(lang, "PASS MatchResult navigation, lesson isolation, prompt blocks, mobile", flush=True)
+
+        # Enter directly from the AST tab and also return from a compiled query.
+        page.click("#studioOpen")
+        page.click("#stAst")
+        assert page.locator("#stLesson option").count() == 17
+
+        def edit_lesson(number):
+            page.select_option("#stLesson", str(number))
+            wait()
+            assert page.input_value("#stLesson") == str(number)
+            assert page.is_enabled("#stPrompt"), page.inner_text("#stMessage")
+
+        edit_lesson(12)
+        assert page.input_value('[data-type="r.1"]') == "VarDecl"
+        assert page.is_disabled("#stCompile")
+        page.fill('[data-literal="r.1.0"]', "position")
+        assert page.input_value('[data-literal="r.2.0.1"]') == "position"
+        page.fill('[data-literal="r.2.1"]', "8")
+        page.click("#stTry")
+        wait()
+        operation("Match")
+        assert choices.count() == 1 and "X = 3" in choices.inner_text()
+        assert page.input_value("#tfLesson") == "12"
+        page.click("#tfEdit")
+        assert "position" in page.inner_text("#stExpr")
+        edit_lesson(15)
+        assert page.input_value('[data-type="r"]') == "For"
+        page.click('[data-operand="r.2.0.0"]')
+        assert page.evaluate("document.activeElement.dataset.literal") == "r.2.0.0"
+        page.fill('[data-literal="r.2.0.0"]', "j")
+        assert "for j in B" in page.inner_text("#stExpr")
+        assert "B[j]" in page.inner_text("#stExpr") and "A[i]" in page.inner_text("#stExpr")
+        page.click("#stUndo")
+        assert "B[i]" in page.inner_text("#stExpr")
+        page.click("#stRedo")
+        assert "B[j]" in page.inner_text("#stExpr")
+        page.fill('[data-literal="r.2.1.0.1"]', "j")
+        assert page.is_disabled("#stPrompt") and page.is_disabled("#stTry")
+        page.click("#stUndo")
+        page.click("#stPrompt")
+        wait()
+        page.click("#stFinder")
+        operation("Match")
+        assert "X = 5" in choices.inner_text()
+        lesson(13)
+        original_lesson = page.input_value("#tfInstance")
+        page.click("#tfEdit")
+        assert page.input_value("#stLesson") == "13"
+        page.select_option("#stPart", "1")
+        assert "[1, 2]" in page.inner_text("#stExpr")
+        page.click('[data-up="r.2.1"]')
+        assert "[2, 1]" in page.inner_text("#stExpr")
+        page.click("#stRestore")
+        page.click('[data-drop="r.2.1"]')
+        page.click('[data-add="r.2"]')
+        assert "[1, 0]" in page.inner_text("#stExpr")
+        page.click("#stUndo")
+        page.select_option("#stPart", "0")
+        page.click("#stTry")
+        wait()
+        assert page.input_value("#tfInstance") != original_lesson
+        operation("Match")
+        assert choices.count() == 2 and "X = 3" in page.inner_text("#tfSolutions")
+        page.select_option("#tfInstance", original_lesson)
+        operation("Match")
+        assert choices.count() == 1 and "X = 5" in choices.inner_text()
+
+        lesson(16)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.click("#tfEdit")
+        assert page.input_value('[data-identity="r.1.1"]') == "2"
+        assert page.is_disabled("#stRestore")
+        page.select_option('[data-identity="r.1.1"]', "1")
+        assert page.evaluate("$('studio').scrollWidth <= $('studio').clientWidth")
+        page.click("#stTry")
+        wait()
+        operation("Match")
+        assert choices.count() == 0
+        page.click("#cancel")
+        page.set_viewport_size({"width": 1380, "height": 900})
+        print(lang, "PASS AST lesson editing, scoped rename, ordered headers, private facts and same-name captures", flush=True)
         if lang == "hu":
             page.click("#arcOpen")
             task = {"train":[{"input":[[1,2,3]],"output":[[3,2,1]]}],
