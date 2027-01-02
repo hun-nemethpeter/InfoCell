@@ -69,6 +69,15 @@ public:
     void add(CellI& tool);
     void addPrompt(CellI& prompt);
     List& add(CellI& tool, CellI& description, DescriptionKind descriptionKind);
+    // Two views of one search. The result list owns the MatchResult cells,
+    // their binding pairs and list links. Inputs, values and entries are borrowed.
+    struct Matches
+    {
+        std::unique_ptr<List> entries;
+        std::unique_ptr<List> results;
+    };
+    Matches match(CellI& description, DescriptionKind kind = DescriptionKind::knowledge);
+    std::unique_ptr<List> matchResults(CellI& description, DescriptionKind kind = DescriptionKind::knowledge);
     // Return the terminal ToolEntry cells without building or activating tools.
     std::unique_ptr<List> matchEntries(CellI& description, DescriptionKind kind);
     List& findToolsByDescription(CellI& description, DescriptionKind descriptionKind);
@@ -221,7 +230,8 @@ protected:
     void exploreSlotManipulationFor(CellI& description);
     void addSolver(CellI& description, std::initializer_list<CellI*> steps);
     enum class LookupResult { builders, entries };
-    std::unique_ptr<List> findMatches(CellI& description, DescriptionKind kind, LookupResult result);
+    class MatchResultList;
+    std::unique_ptr<List> findMatches(CellI& description, DescriptionKind kind, LookupResult result, MatchResultList* results = nullptr);
     class KnowledgeMatch;
     std::vector<CellI*> getSolvers(CellI& description, LookupResult result = LookupResult::builders);
     bool rememberPermutation(ToolIndex& permutations, CellI& description);

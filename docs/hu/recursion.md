@@ -134,6 +134,45 @@ assert(&(*both)[id.first][id.value][id.effect] == &shared);
 
 Az `unknown_(unknown)` két külön kifejezésben is ugyanazt az ismeretlent jelöli, mert a két `op::UnknownVar.value` él ugyanarra a sejtre mutat. Két azonos nevű, különálló sejt egymástól függetlenül köthető meg.
 
-A kötés egy keresési ágon belül a teljes lekérdezésre érvényes, a `for` összes iterációjára is. A ciklusváltozó közben minden iterációban új értéket kaphat. A regisztrált helyettesítő minta önmagában nem ad értéket az ismeretlennek. A már megkötött értéket a `let_` és a ciklus fejléce is felhasználhatja. Az illesztés végén a kötések megszűnnek, a prompt változatlan marad.
+A kötés egy keresési ágon belül a teljes lekérdezésre érvényes, a `for` összes iterációjára is. A ciklusváltozó közben minden iterációban új értéket kaphat. A regisztrált helyettesítő minta önmagában nem ad értéket az ismeretlennek. A már megkötött értéket a `let_` és a ciklus fejléce is felhasználhatja. Az illesztés végén a keresés belső állapota megszűnik, a prompt változatlan marad.
+
+## A MatchResult bejárása {#a-matchresult-bejarasa}
+
+Hogyan ad két találat egyetlen megoldást? Az előző példában mindkét tény ugyanazt az `X = 2` kötést igazolja. A `match` egyetlen kereséssel adja vissza a két listát.
+
+```cpp
+auto match = finder.match(common);
+assert(match.entries->size() == 2);
+assert(match.results->size() == 1);
+
+auto& solution = (*match.results)[id.first][id.value];
+assert(&solution.__type__() == &std.MatchResult);
+assert(&solution[id.input] == &common);
+auto& binding = solution[id.bindings][id.first][id.value];
+assert(&binding[id.key] == &unknown);
+assert(&binding[id.value] == &w._2_);
+assert(&solution[id.entries][id.first][id.value][id.effect] == &shared);
+```
+
+Minden `std::MatchResult` sejtnek három adatkapcsolata van.
+
+| Él | Cél | Mit érdemes megnézni? |
+| --- | --- | --- |
+| `input` | `Cell` | Az eredeti lekérdezés, akár egy teljes blokk vagy ciklus. |
+| `bindings` | `List<KVPair>` | A `key` arra a sejtre mutat, amelyre az `UnknownVar.value` is. A `value` a megtalált konkrét sejt. |
+| `entries` | `List<ToolEntry>` | Az `effect` éleken érhetők el az igazoló tények. Ciklusnál az illeszkedő fejlécek szerepelnek a listában. |
+
+A Tudás indexben az azonos kötéseket adó teljes illesztések közös eredménysejtbe kerülnek. Pontos egyezésnél vagy helyettesítő mintánál a kötéslista üres is lehet. Sikertelen kereséskor maga az eredménylista üres. A lokális változók az illesztőben maradnak. A Megoldók index keresése megtalálja a megoldót, futtatására ilyenkor nem kerül sor.
+
+A `matchResults(query)` csak a megoldáslistát, a `matchEntries(query, kind)` a bejegyzések összesített listáját adja vissza. A megoldáslista birtokolja az eredménysejteket, a kötéseket tároló párokat és a listacsomópontokat. A lekérdezésnek, a hivatkozott sejteknek és a keresőnek az olvasás végéig élniük kell.
+
+### Próbáld ki a laborban
+
+1. A **ToolFinder → 16 oktatópélda** listából válaszd a **9. Három ismeretlen lánca** példát. Melyik A és B sorban közös az Y? Indítsd el a **Match** műveletet.
+2. Válaszd az **X = 1 · Y = 5 · Z = 3** megoldást. Nyisd meg az Y sorában a `KVPair` sejtet. Kövesd a `value` élt az 5-ös számhoz. A **Logikai nézet** a két igazoló útvonalat mutatja.
+3. Kattints a **Mind** gombra, majd nézd meg a másik megoldást is. Miért hiányzik mindkettőből a `B[8] = 9` tény? Az **Előtte** és az **Utána** gombbal összehasonlíthatod a kérdést és az eredményeket.
+4. Hasonlítsd össze az 5., a 6. és a 16. példát. Az utolsóban a két kulcs azonos feliratú. Figyeld meg a különböző sejtazonosítókat.
+
+Minden példa külön, csak olvasható keresőt kap az aktuális Worldben. A **Példány** listával térhetsz vissza a saját adataidhoz. A következő Serialize, Register vagy Match művelet lecseréli az előző kimeneti sejteket, így az ezekre mutató kitűzések is megszűnnek.
 
 [Vissza a Get példához](./index.md)

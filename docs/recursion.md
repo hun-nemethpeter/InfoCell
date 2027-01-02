@@ -134,6 +134,45 @@ assert(&(*both)[id.first][id.value][id.effect] == &shared);
 
 Both calls to `unknown_(unknown)` refer to the same unknown because their `op::UnknownVar.value` edges point to the same cell. Different cells with identical labels can bind independently.
 
-Within a search branch, a binding applies to the whole query, including every iteration of a `for` loop. The loop variable can change on each iteration. A registered wildcard alone leaves an unknown unbound. A `let_` initializer or a loop header can read a previously bound value. The bindings expire at the end of the match and the prompt stays unchanged.
+Within a search branch, a binding applies to the whole query, including every iteration of a `for` loop. The loop variable can change on each iteration. A registered wildcard alone leaves an unknown unbound. A `let_` initializer or a loop header can read a previously bound value. Search state expires at the end of the match and the prompt stays unchanged.
+
+## Inspect a MatchResult
+
+How can two matching facts give just one solution? Both facts in the previous example support the same assignment, `X = 2`. Call `match` to obtain both lists in a single search.
+
+```cpp
+auto match = finder.match(common);
+assert(match.entries->size() == 2);
+assert(match.results->size() == 1);
+
+auto& solution = (*match.results)[id.first][id.value];
+assert(&solution.__type__() == &std.MatchResult);
+assert(&solution[id.input] == &common);
+auto& binding = solution[id.bindings][id.first][id.value];
+assert(&binding[id.key] == &unknown);
+assert(&binding[id.value] == &w._2_);
+assert(&solution[id.entries][id.first][id.value][id.effect] == &shared);
+```
+
+Each `std::MatchResult` has three outgoing data edges.
+
+| Edge | Target | What to check |
+| --- | --- | --- |
+| `input` | `Cell` | The original query, including the whole block or loop. |
+| `bindings` | `List<KVPair>` | Each `key` is the cell referenced by `UnknownVar.value`. The corresponding `value` is the actual cell from the match. |
+| `entries` | `List<ToolEntry>` | Follow `effect` to the supporting facts. A loop contributes its matching headers. |
+
+In Knowledge, complete matches with identical bindings share a result. An exact match or a wildcard may leave the binding list empty. A failed search returns an empty result list. Locals stay inside the matcher. Searching Solvers finds a solver without running it.
+
+Use `matchResults(query)` for the solution list alone or `matchEntries(query, kind)` for the flat entry list. The result list owns the result cells, binding pairs and list links. Keep the query, referenced cells and finder alive while reading them.
+
+### Try it in the lab
+
+1. Open **ToolFinder → 16 guided examples**. Select **9. Chain of three unknowns** and predict which rows of A and B have a common Y. Run **Match**.
+2. Select **X = 1 · Y = 5 · Z = 3**. Click the `KVPair` for Y. Follow its `value` edge to 5. Switch to **Logical view** to see the two supporting paths.
+3. Choose **All** and compare the other solution. Why is `B[8] = 9` missing from both? Use **Before** and **After** to examine the query and the results.
+4. Compare examples 5, 6 and 16. In the last example the two keys have the same label. Inspect their distinct cell IDs.
+
+Each example loads a separate read-only finder in the current World. Use **Instance** to return to your own data. The next Serialize, Register or Match operation replaces the previous output cells, including any pins to those results.
 
 [Back to Get](./index.md)

@@ -48,6 +48,7 @@ class Studio
     struct Syntax {
         size_t count = 0;
         bool control = false;
+        bool promptBlock = true;
         bool method = false;
         std::string parameter;
         bool unknown = false;
@@ -63,7 +64,7 @@ class Studio
     }
 
     // Invalid combinations must never reach the compiler's internal assertions.
-    void check(const Json& node, Syntax& syntax, unsigned depth, bool direct) const
+    void check(const Json& node, Syntax& syntax, unsigned depth, bool direct, bool statement = true) const
     {
         // One parameter can expand to four Gets, four keys and a function reference.
         if (depth > (direct ? 40 : 32) || ++syntax.count > (direct ? 9 * 256 : 256))
@@ -75,6 +76,7 @@ class Studio
         bool valid = false;
         if (kind == "Function") {
             syntax.control = syntax.method = true;
+            syntax.promptBlock = false;
             syntax.parameter = node.at("parameter").get<std::string>();
             valid = depth == 1 && n == 1 && node.at("owner") == "Index"
                 && validName(node.at("name")) && validName(syntax.parameter)
@@ -89,6 +91,7 @@ class Studio
             valid = n == primitives.at(kind).fields.size();
         } else if (kind == "Block" || kind == "If" || kind == "Return" || kind == "While") {
             syntax.control = true;
+            if (kind != "Block" || !statement) syntax.promptBlock = false;
             valid = (kind == "Block" && n) || (kind == "If" && (n == 2 || n == 3))
                 || (kind == "Return" && n <= 1) || (kind == "While" && n == 2);
         } else if (!n) {
@@ -120,7 +123,7 @@ class Studio
             }
         }
         if (!valid) throw std::invalid_argument("Invalid cell or operands: " + kind);
-        for (const auto& child : args) check(child, syntax, depth + 1, direct);
+        for (const auto& child : args) check(child, syntax, depth + 1, direct, kind == "Block");
     }
 
     CellI& literal(const std::string& kind, const Json& value)
@@ -331,7 +334,7 @@ public:
         if (!direct && action != "ast" && action != "compile" && action != "compileAsPrompt")
             throw std::invalid_argument("Unknown studio action");
         if (action == "compile" && syntax.unknown) throw std::invalid_argument("UnknownVar requires compileAsPrompt");
-        if (action == "compileAsPrompt" && (syntax.control || !syntax.parameters.empty()))
+        if (action == "compileAsPrompt" && (!syntax.promptBlock || !syntax.parameters.empty()))
             throw std::invalid_argument("Control flow and parameters require compile");
         const auto serialized = tree.dump();
         const auto key = action + serialized;
@@ -373,7 +376,12 @@ public:
         }
         if (output) {
             result["op"] = id(*output);
-            if (!syntax.unknown) {
+            const bool block = action == "compileAsPrompt" && syntax.control;
+            if (block) {
+                result["promptBlock"] = true;
+                result["finder"] = true;
+                inputs.push_back({{"id", id(*output)}, {"source", "studio"}, {"queryOnly", true}});
+            } else if (!syntax.unknown) {
                 const auto root = syntax.control || !syntax.parameters.empty()
                     ? result.at("function").get<Id>() : id(*output);
                 entries.emplace(id(*output), StudioEntry{id(*output), root, syntax.parameters, syntax.parameter});

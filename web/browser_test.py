@@ -363,6 +363,88 @@ with sync_playwright() as pw:
         assert page.evaluate("session.libraries.every(id=>liveFinders().has(getEdge(id,'toolFinder')))")
         page.click("#cancel")
         print(lang, "PASS Get, snapshot stability, frames, recursion, language switch", flush=True)
+        page.click("#finderOpen")
+        page.wait_for_selector("#tfLesson")
+        original = page.input_value("#tfInstance")
+        page.click('#tfIndexes [data-index="knowledge"]')
+        choose_example("pixel.green = X")
+        previous_input = page.input_value("#tfInput")
+        assert page.locator("#tfLesson optgroup option").count() == 16
+
+        def lesson(number):
+            page.select_option("#tfLesson", str(number))
+            wait()
+            assert page.input_value("#tfLesson") == str(number)
+            assert page.is_visible("#tfGuide") and page.is_disabled("#tfRegister")
+            assert page.is_hidden("#tfSolutions")
+
+        lesson(9)
+        assert page.is_disabled("#tfSerialize")
+        assert "B[8] = 9" in page.inner_text("#tfGuide")
+        question = page.inner_text("#tfGuide")
+        operation("Match")
+        answer = page.inner_text("#tfGuide")
+        assert question != answer
+        choices = page.locator('#tfSolutions [data-solution]:not([data-solution="0"])')
+        assert choices.count() == 2 and page.locator("#tfTree .marked").count() == 4
+        page.click("#tfBefore")
+        assert page.is_hidden("#tfSolutions") and page.inner_text("#tfGuide") == question
+        page.click("#tfAfter")
+        assert page.inner_text("#tfGuide") == answer
+        first = choices.filter(has_text="X = 1 · Y = 5 · Z = 3")
+        result = int(first.get_attribute("data-solution"))
+        first.click()
+        assert int(page.get_attribute("#tfInspector [data-pin]", "data-pin")) == result
+        assert page.locator("#tfInspector .matchBinding").count() == 3
+        assert page.locator("#tfResult [data-hit]").count() == 2
+        assert "B[5] = 3" in page.inner_text("#tfResult")
+        page.locator("#tfInspector .matchBinding").first.get_by_text("KVPair").click()
+        assert "key" in page.inner_text("#tfInspector") and "value" in page.inner_text("#tfInspector")
+        page.click("#tfBack")
+        assert "MatchResult" in page.inner_text("#tfInspector")
+        page.click("#tfLogical")
+        assert page.locator("#tfTree .marked").count() == 2
+        page.click('[data-solution="0"]')
+        assert page.locator("#tfTree .marked").count() == 4
+        first.click()
+        page.click("#tfInspector [data-pin]")
+        assert page.evaluate("current().live") == result
+        page.click("#pinInspect")
+        assert page.locator("#cellDetail .matchBinding").count() == 3
+        page.click("#cancel")
+        page.click("#unpin")
+        page.click("#finderOpen")
+        page.click("#tfNext")
+        wait()
+        assert page.input_value("#tfLesson") == "10"
+        lesson(5)
+        page.click("#tfEdit")
+        page.click("#stAst")
+        page.click("#stImport")
+        assert page.inner_text("#stExpr") == "{ pixel.green = X · pixel.blue = X }"
+        assert page.is_enabled("#stPrompt") and page.is_disabled("#stCompile")
+        page.click("#stPrompt")
+        wait()
+        page.click("#stFinder")
+        assert page.is_disabled("#tfSerialize") and page.is_disabled("#tfRegister")
+        operation("Match")
+        assert choices.count() == 1 and "X = 7" in choices.inner_text()
+        page.set_viewport_size({"width": 390, "height": 844})
+        lesson(6)
+        operation("Match")
+        assert not choices.count() and "· 0" in page.inner_text("#tfSolutions")
+        lesson(16)
+        operation("Match")
+        assert choices.count() == 1 and choices.inner_text().count("X #") == 2
+        choices.click()
+        assert page.locator("#tfInspector .matchBinding").count() == 2
+        assert page.evaluate("$('finderPanel').scrollWidth <= innerWidth")
+        page.select_option("#tfInstance", original)
+        assert page.input_value("#tfInput") == previous_input
+        assert page.input_value("#tfLesson") == "0" and page.is_hidden("#tfGuide")
+        page.click("#cancel")
+        page.set_viewport_size({"width": 1380, "height": 900})
+        print(lang, "PASS MatchResult navigation, lesson isolation, prompt blocks, mobile", flush=True)
         if lang == "hu":
             page.click("#arcOpen")
             task = {"train":[{"input":[[1,2,3]],"output":[[3,2,1]]}],

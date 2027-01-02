@@ -54,6 +54,21 @@ A **Tudás** fülön regisztráld külön a `pixel.green = 5` és a `pixel.green
 
 A **Bemenet** mellett a kocka ikonnal megnyithatod a bemeneti sejtet. A legördülő listában az adott indexhez tartozó eszközleírások, példák, saját AST / OP bemenetek és a szerkesztett program teljes, legfeljebb 128 elemből álló primitív kifejezései közül választhatsz. A kereső mindig a legutóbbi művelet két állapotát őrzi. Másik bemenet vagy példány választásakor, illetve a World gráfjának újabb beolvasásakor az összehasonlítás lezárul.
 
+### A 16 oktatópélda és a megoldások
+
+Válassz példát a **ToolFinder** felső sorában. A tényekre kattintva még a keresés előtt bejárhatod a bemeneteket. Tippeld meg az eredményt, majd kattints a **Match** gombra. A kérdés helyén megjelenik a magyarázat. A **Következő** gombbal folytathatod a sorozatot.
+
+| Példák | Mit figyelj meg? |
+| --- | --- |
+| 1–4 | Egy vagy több konkrét érték, pontos egyezés, hiányzó tény. A 3. példában üres a kötéslista, a 4.-ben üres a megoldáslista. |
+| 5–8 | Két feltétel közös X-e, ellentmondás, összetartozó kulcs és érték, azonos ismeretlen két helyen. |
+| 9–12 | Három ismeretlen összekapcsolása, szűrés, helyettesítő minta és egy lokális változó kezdőértéke. |
+| 13–16 | Az összes iterációra érvényes kötés, két fejléc, árnyékolás és két azonos nevű, különböző sejt. |
+
+A **Találatok** lista az összes érintett `ToolEntry` sejtet tartalmazza. A **Megoldások** sorban egy értékcsoportra kattintva a `MatchResult` sejt nyílik meg. Az `input` az eredeti lekérdezés. A `bindings → first → value` útvonalon egy `KVPair` sejthez jutsz, amelyben a `key` az ismeretlen azonosítósejtje, a `value` a konkrét érték. Az `entries` az adott megoldáshoz tartozó bejegyzések listája. A **Logikai nézet** kiemeli az igazoló ágakat, a **Mind** visszaállítja az összes találatot. A következő művelet lecseréli a kimeneti sejteket.
+
+Az oktatópéldák külön, csak olvasható keresőkben futnak. A **Példány** listából visszaválaszthatod a saját keresődet. Saját lekérdezéshez regisztrálj külön tényeket a **Tudás** fülön. A **Minták** közül az AST-szerkesztőben válaszd a `{ pixel.green = X · pixel.blue = X }` blokkot. A **compileAsPrompt → ToolFinder → Match** mindkét feltételt ugyanazzal az X-szel ellenőrzi. Az 1–6. oktatópélda bemenete az **AST / OP → AST → Bemenet másolása** gombbal is szerkeszthető.
+
 ## Futtatási modell
 
 - Az Emscripten által előállított motor és az Embind híd egy külön Workerben él. Az `OpActivator::activate()` a `step()` metódust ismétli. A kezelőfelület ugyanezt a metódust használja. A gyorsfuttatás a következő megálláskor készít teljes pillanatképet.

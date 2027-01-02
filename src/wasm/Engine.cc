@@ -186,6 +186,9 @@ struct Engine {
             if (!program) throw std::runtime_error("No program");
             out["studioResult"] = studio.run(*program, req.at("studio"));
         }
+        if (req.contains("finderLesson")) {
+            out["lesson"] = finderLab.loadLesson(req.at("finderLesson").get<int>());
+        }
         if (req.value("createToolFinder", false)) {
             auto finder = std::make_unique<ToolFinder>(w);
             finder->label("ToolFinder " + std::to_string(finders.size() + 1));

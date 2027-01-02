@@ -1,5 +1,5 @@
 #pragma once
-#include "Program.h"
+#include "FinderLessons.h"
 #include "cells/ToolFinder.h"
 #include <algorithm>
 
@@ -12,6 +12,8 @@ class FinderLab
     ID& k;
     std::vector<std::unique_ptr<Object>> examples;
     std::unique_ptr<List> output;
+    std::unique_ptr<List> solutions;
+    FinderLessons lessons;
     std::map<Id, int> exploredToolCounts;
     Json samples = Json::array();
 
@@ -54,7 +56,7 @@ class FinderLab
 
 public:
     FinderLab(World& world, CellI& pixel, CellI& x)
-        : w(world), k(w.id)
+        : w(world), k(w.id), lessons(w, pixel, x)
     {
         auto& object = make<Op::ConstVar>(pixel);
         auto& green = make<Op::ConstVar>(k.green);
@@ -77,9 +79,12 @@ public:
         sample(make<Op::Equal>(make<Op::Add>(two, unknown), five), "2 + X = 5", true);
     }
 
+    Json loadLesson(int number) { return lessons.load(number); }
+
     Json inputs(const Program* program, const std::vector<ToolFinder*>& libraries) const
     {
         auto result = samples;
+        lessons.appendInputs(result);
         if (program) {
             for (const auto& [name, id] : program->aliases) {
                 auto* cell = w.registry.find(id);
@@ -119,12 +124,21 @@ public:
         });
         if (input == catalog.end() || (kind == Kind::solver && !input->value("equation", false)))
             throw std::invalid_argument("Invalid ToolFinder input");
+        if (input->contains("finder") && input->at("finder") != w.registry.id(finder))
+            throw std::invalid_argument("Input belongs to another lesson");
+        if (input->value("queryOnly", false) && (action != "match" || kind != Kind::knowledge))
+            throw std::invalid_argument("Select Match in Knowledge");
+        if (action == "register" && lessons.owns(finder))
+            throw std::invalid_argument("Lesson facts are read-only");
         auto& effect = *w.registry.find(id);
         Json result = {{"action", action}, {"input", id}, {"index", index}};
         if (action == "serialize") {
             output.reset(&finder->serializeEffect(effect, kind));
         } else if (action == "match") {
-            output = finder->matchEntries(effect, kind);
+            auto matches = finder->match(effect, kind);
+            output = std::move(matches.entries);
+            solutions = std::move(matches.results);
+            result["results"] = w.registry.id(solutions.get());
         } else if (action == "register") {
             if (kind == Kind::knowledge) {
                 finder->addPrompt(effect);
@@ -147,6 +161,7 @@ public:
         } else {
             throw std::invalid_argument("Invalid ToolFinder action");
         }
+        if (action != "match") solutions.reset();
         if (output) result["list"] = w.registry.id(output.get());
         return result;
     }

@@ -14,6 +14,10 @@ In InfoCell, the key and the target of an edge are both cells. In this example t
 
 Open both targets in the **Cell browser** and compare their IDs. Use the circular arrow to reset the example.
 
+## Find the value of X
+
+Open **ToolFinder → 16 guided examples** and choose example 2. Run **Match**, then select **X = 5** or **X = 7**. The graph shows the selected solution and the fact behind it. In example 5 two facts must agree on one value. [Follow the binding cells](./recursion.md#inspect-a-matchresult).
+
 ## Edit a Get expression
 
 Open **AST / OP** above the graph. The initial tree represents `pixel.green = 5`. Change the number, then click **compileAsPrompt**. The OP tab shows the compiled `op::Equal`. Its `lhs` input leads to `op::Get`. Select **ToolFinder** to use this expression as input.

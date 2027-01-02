@@ -42,6 +42,7 @@ public:
     String& associatedTypes;
     String& ast;
     String& asts;
+    String& bindings;
     String& blue;
     String& break_;
     String& builder;
@@ -71,6 +72,7 @@ public:
     String& enum_;
     String& enums;
     String& enumType;
+    String& entries;
     String& first;
     String& for_;
     String& fullyQualifiedName;

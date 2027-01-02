@@ -20,6 +20,20 @@ registerView(['TrieMap'],id=>props(id,['rootNode','list'])+collectionView(id));
 registerView(['ToolFinder'],id=>props(id,['tools',...finderIndexes]));
 registerView(['TrieMapNode'],id=>props(id,['parent','children','data'])||L('Üres gyökér','Empty root'));
 registerView(['ToolEntry'],id=>props(id,['tool','effect','builders','solver']));
+function matchBindings(id){
+ return listValues(getEdge(id,'bindings'),Infinity).map(pair=>({
+  pair,key:getEdge(pair,'key'),value:getEdge(pair,'value')
+ })).sort((a,b)=>nameOf(a.key).localeCompare(nameOf(b.key))||a.key-b.key)
+}
+registerView(['KVPair'],id=>props(id,['key','value']));
+registerView(['MatchResult'],id=>{
+ const bindings=matchBindings(id),entries=listValues(getEdge(id,'entries'),Infinity);
+ return props(id,['input','bindings'])+
+  '<div class="items">'+(bindings.map(({pair,key,value})=>
+   '<div class="matchBinding">'+jump(key)+' = '+jump(value)+' '+jump(pair,'KVPair')+'</div>').join('')||
+   L('Nincs konkrét kötés','No concrete binding'))+'</div>'+
+  props(id,['entries'])+'<div class="items">'+entries.map(entry=>'<div>'+jump(entry,'ToolEntry')+'</div>').join('')+'</div>'
+});
 registerView(['ListNode'],id=>props(id,['previous','value','next']));
 registerView(['op::SavedState'],id=>props(id,['target','key'])+
  (getEdge(id,'value')?props(id,['value']):'<span class="prop">'+L('Hiányzó él','Absent edge')+'</span>'));

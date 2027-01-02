@@ -800,6 +800,7 @@ public:
     Object Map;
     Object Map_Struct_Struct;
     Object MatchFrame;
+    Object MatchResult;
     SNumber Number;
     ENumberSign NumberSign;
     Object Stack;

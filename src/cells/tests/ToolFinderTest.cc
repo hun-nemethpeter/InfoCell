@@ -1179,6 +1179,188 @@ TEST_F(ForMatchTest, FailedAndExceptionalCapturesLeaveTheQueryUnchanged)
     EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, complete);
 }
 
+class MatchResultTest : public ForMatchTest
+{
+protected:
+    using Values = std::map<CellI*, CellI*>;
+    using Facts = std::set<CellI*>;
+    using Solutions = std::map<Values, Facts>;
+
+    Solutions read(CellI& query)
+    {
+        auto matched = match(query);
+        Solutions solutions;
+        Facts projected;
+        for (auto& result : *matched.results) {
+            EXPECT_EQ(&result.__type__(), &std.MatchResult);
+            EXPECT_EQ(&result[id.input], &query);
+            Values bindings;
+            for (auto& pair : result[id.bindings]) {
+                EXPECT_EQ(&pair.__type__(), &std.KVPair);
+                EXPECT_TRUE(bindings.emplace(&pair[id.key], &pair[id.value]).second);
+            }
+            Facts entries;
+            for (auto& entry : result[id.entries]) {
+                EXPECT_EQ(&entry.__type__(), &std.ToolEntry);
+                EXPECT_TRUE(entries.insert(&entry[id.effect]).second);
+                projected.insert(&entry);
+            }
+            EXPECT_TRUE(solutions.emplace(bindings, entries).second);
+        }
+        EXPECT_EQ(matched.entries->size(), projected.size());
+        for (auto& entry : *matched.entries) EXPECT_EQ(projected.erase(&entry), 1);
+        EXPECT_TRUE(projected.empty());
+        return solutions;
+    }
+};
+
+TEST_F(MatchResultTest, TypedGraphLinksTheOriginalInputKeyValueAndEntry)
+{
+    auto& fact = pair(_1_, _3_);
+    auto& query = w.op.equal(w.op.const_(_1_), w.op.unknown_(capture));
+    auto results = matchResults(query);
+    ASSERT_EQ(results->size(), 1);
+    EXPECT_EQ(&results->__type__(), &w.ListOf(std.MatchResult));
+    auto& result = (*results)[id.first][id.value];
+    EXPECT_EQ(&result.__type__(), &w.stdLib().getStruct("std::MatchResult"));
+    std::set<CellI*> keys;
+    for (auto& member : result.membersList()) {
+        auto& key = member[id.key];
+        EXPECT_TRUE(result.has(key));
+        keys.insert(&key);
+    }
+    EXPECT_EQ(keys, (std::set<CellI*> { &id.input, &id.entries, &id.bindings }));
+    EXPECT_EQ(&result[id.input], &query);
+    EXPECT_EQ(&result[id.bindings].__type__(), &w.ListOf(std.KVPair));
+    EXPECT_EQ(&result[id.entries].__type__(), &w.ListOf(std.ToolEntry));
+    auto& binding = result[id.bindings][id.first][id.value];
+    EXPECT_EQ(&binding[id.key], &query[id.rhs][id.value]);
+    EXPECT_EQ(&binding[id.value], &_3_);
+    auto flat = matchEntries(query, DescriptionKind::knowledge);
+    auto& entry = result[id.entries][id.first][id.value];
+    EXPECT_EQ(&entry, &(*flat)[id.first][id.value]);
+    EXPECT_EQ(&entry[id.effect], &fact);
+    EXPECT_FALSE(capture.has(id.value));
+}
+
+TEST_F(MatchResultTest, KeepsAllValuesAndOnlyTheirOwnCompleteProofs)
+{
+    auto& a = w.ast;
+    auto& first = pair(_1_, _3_);
+    auto& second = pair(_1_, _4_);
+    pair(_1_, _5_);
+    auto& third = pair(_3_, _2_);
+    auto& fourth = pair(_4_, _2_);
+    auto& x = a.unknown_(capture);
+    auto& block = compiler.compileAsPrompt(a.block(a.equal(a._(_1_), x), a.equal(x, a._(_2_))));
+    EXPECT_EQ(read(block), (Solutions {
+        { { { &capture, &_3_ } }, { &first, &third } },
+        { { { &capture, &_4_ } }, { &second, &fourth } } }));
+    auto results = matchResults(block);
+    for (auto& result : *results) {
+        auto& entries = result[id.entries];
+        EXPECT_EQ(&entries[id.first][id.value][id.effect][id.lhs][id.value], &_1_);
+        EXPECT_EQ(&entries[id.last][id.value][id.effect][id.rhs][id.value], &_2_);
+    }
+}
+
+TEST_F(MatchResultTest, TwoSameNamedUnknownsPreserveCorrelatedPairs)
+{
+    Object other(w, std.Number, "x");
+    auto& first = pair(_1_, _2_);
+    auto& second = pair(_2_, _1_);
+    auto& query = w.op.equal(w.op.unknown_(capture), w.op.unknown_(other));
+    EXPECT_EQ(read(query), (Solutions {
+        { { { &capture, &_1_ }, { &other, &_2_ } }, { &first } },
+        { { { &capture, &_2_ }, { &other, &_1_ } }, { &second } } }));
+    auto& repeated = w.op.equal(w.op.unknown_(capture), w.op.unknown_(capture));
+    EXPECT_TRUE(read(repeated).empty());
+    auto& same = pair(_2_, _2_);
+    EXPECT_EQ(read(repeated), (Solutions { { { { &capture, &_2_ } }, { &same } } }));
+}
+
+TEST_F(MatchResultTest, ExactAndWildcardMatchesDoNotInventBindings)
+{
+    auto& fact = pair(_1_, _2_);
+    EXPECT_EQ(read(fact), (Solutions { { {}, { &fact } } }));
+    Object any(w, std.Number, "any");
+    auto& pattern = w.op.equal(w.op.const_(_1_), w.op.unknown_(any));
+    addPrompt(pattern);
+    auto& query = w.op.equal(w.op.const_(_1_), w.op.unknown_(capture));
+    EXPECT_EQ(read(query), (Solutions {
+        { {}, { &pattern } }, { { { &capture, &_2_ } }, { &fact } } }));
+    EXPECT_TRUE(read(w.op.equal(w.op.const_(_3_), w.op.unknown_(capture))).empty());
+}
+
+TEST_F(MatchResultTest, ConvergingProofsShareOneAssignmentAndKeepDistinctEntries)
+{
+    auto& a = w.ast;
+    Object any(w, std.Number, "any");
+    auto& pattern = compiler.compileAsPrompt(a.equal(a._(_1_), a.unknown_(any)));
+    addPrompt(pattern);
+    auto& first = pair(_1_, _3_);
+    auto& last = pair(_2_, _3_);
+    auto& x = a.unknown_(capture);
+    auto& condition = a.equal(a._(_2_), x);
+    auto& block = compiler.compileAsPrompt(a.block(a.equal(a._(_1_), x), condition, condition));
+    EXPECT_EQ(read(block), (Solutions { { { { &capture, &_3_ } }, { &pattern, &first, &last } } }));
+}
+
+TEST_F(MatchResultTest, AHeaderCanProveMultipleSolutionsWithoutLeakingLocals)
+{
+    auto& a = w.ast;
+    auto& one = header({ &_1_ });
+    auto& both = header({ &_1_, &_2_ });
+    auto& inner = headerFor(target, { &_3_ });
+    pair(_1_, _4_);
+    pair(_1_, _5_);
+    pair(_2_, _5_);
+    pair(_3_, _4_);
+    pair(_3_, _5_);
+    auto& x = a.var_("x");
+    auto& unknown = a.unknown_(capture);
+    auto& query = compiler.compileAsPrompt(a.for_(x).in(a._(source))(a.block(
+        a.for_(x).in(a._(target))(a.equal(x, unknown)), a.equal(x, unknown))));
+    EXPECT_EQ(read(query), (Solutions {
+        { { { &capture, &_4_ } }, { &one } },
+        { { { &capture, &_5_ } }, { &one, &both } } }));
+    EXPECT_EQ(read(inner), (Solutions { { {}, { &inner } } }));
+    EXPECT_FALSE(capture.has(id.value));
+}
+
+TEST_F(MatchResultTest, ReservedTokensCanBeBindingKeysAndValues)
+{
+    auto& first = pair(id.op, id.type);
+    auto& second = pair(id.__type__, id.type);
+    auto& query = w.op.equal(w.op.unknown_(id.__type__), w.op.const_(id.type));
+    EXPECT_EQ(read(query), (Solutions {
+        { { { &id.__type__, &id.op } }, { &first } },
+        { { { &id.__type__, &id.__type__ } }, { &second } } }));
+}
+
+TEST_F(MatchResultTest, RepeatedSearchesOwnOnlyResultCellsAndReleaseThem)
+{
+    auto& first = pair(_1_, _2_);
+    auto& query = w.op.equal(w.op.const_(_1_), w.op.unknown_(capture));
+    auto earlier = matchResults(query);
+    pair(_1_, _3_);
+    auto check = [&] {
+        auto current = match(query);
+        EXPECT_EQ(current.results->size(), 2);
+        EXPECT_EQ(current.entries->size(), 2);
+        EXPECT_NE(&(*earlier)[id.first][id.value], &(*current.results)[id.first][id.value]);
+    };
+    check();
+    const auto live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) check();
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+    EXPECT_EQ(earlier->size(), 1);
+    EXPECT_EQ(&(*earlier)[id.first][id.value][id.bindings][id.first][id.value][id.value], &_2_);
+    earlier.reset();
+    EXPECT_EQ(matches(first), (Facts { &first }));
+    EXPECT_EQ(&query[id.rhs][id.value], &capture);
+}
+
 TEST_F(ToolFinderTest, SerializeUsesRegisteredKnowledgeKey)
 {
     Object x(w, std.Number, "X");

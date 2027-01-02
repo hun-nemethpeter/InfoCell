@@ -90,6 +90,23 @@ async function run(){
   return send({finder:{finder:target,index,action,input},snapshot})
  }
  const output=r=>list(graph(r).edge,r.finderResult.list);
+ // Read substitutions through ListNode.value -> MatchResult -> bindings ->
+ // KVPair. No assignments or expected answers are supplied by the UI.
+ function solutionRows(r){
+  const {edge,label}=graph(r),a=e.snapshot();
+  const values=id=>list(edge,id);
+  const hits=new Set(output(r));
+  const rows=values(r.finderResult.results).map(id=>{
+   assert.match(label(a[a[id]+1]),/(^|::)MatchResult$/);
+   assert.equal(edge(id,'input'),r.finderResult.input);
+   const bindings=values(edge(id,'bindings')),entries=values(edge(id,'entries'));
+   assert.equal(new Set(bindings.map(pair=>edge(pair,'key'))).size,bindings.length);
+   assert(entries.length && entries.every(entry=>hits.has(entry)));
+   return {id,entries,bindings,solution:bindings.map(pair=>label(edge(pair,'key'))+'='+label(edge(pair,'value'))).sort().join(',')};
+  });
+  assert.deepEqual(new Set(rows.flatMap(row=>row.entries)),hits);
+  return rows
+ }
  const bad=JSON.parse(e.request(JSON.stringify({finder:{finder,index:'knowledge',action:'register',input:finder}})));
  assert(bad.error);
  assert.deepEqual(output(operation('match',green5)),[]);
@@ -107,15 +124,26 @@ async function run(){
  assert.equal(edgeOf(entry,'tool'),set.tool);
  const matched=operation('match',green5);
  assert.deepEqual(output(matched),[entry]);
+ assert.deepEqual(solutionRows(matched).map(row=>row.entries),[[entry]]);
  assert.deepEqual(output(operation('match',set.id)),[entry]);
  operation('register',add.id,'selfBuilders',finder,false);
  const self=operation('match',add.id,'selfBuilders');
  assert.equal(graph(self).edge(add.tool,'selfBuilders'),shared);
+ assert.equal(solutionRows(self).length,output(self).length);
  assert.equal(graph(self).edge(output(self)[0],'tool'),add.tool);
  for(const id of [green5,green7,green5])operation('register',id,'knowledge',finder,false);
  const capture=operation('match',greenX,'knowledge');
  assert.deepEqual(output(capture).map(id=>graph(capture).edge(id,'effect')).sort(),[green5,green7].sort());
+ const bound=solutionRows(capture);
+ assert.deepEqual(bound.map(row=>row.solution).sort(),['X=5','X=7']);
+ for(const {bindings:[pair],entries:[entry]} of bound){
+  const {edge}=graph(capture);
+  assert.equal(edge(pair,'key'),edge(edge(greenX,'rhs'),'value'));
+  assert.equal(edge(pair,'value'),edge(edge(edge(entry,'effect'),'rhs'),'value'));
+ }
  const exact=operation('match',green5,'knowledge');
+ assert.deepEqual(solutionRows(exact).map(row=>row.bindings),[[]]);
+ assert(bound.every(row=>!e.snapshot()[row.id]&&!e.snapshot()[row.bindings[0]]));
  assert.equal(output(exact).length,1);
  assert.equal(graph(exact).edge(output(exact)[0],'effect'),green5);
  const discovery=operation('register',equation,'solvers',existing[0]);
@@ -123,6 +151,7 @@ async function run(){
  assert.equal(discovery.stats.cells,sameSolvers.stats.cells);
  const solver=operation('match',equation,'solvers',existing[0]);
  assert(output(solver).length && output(solver).every(id=>graph(solver).edge(id,'solver')));
+ assert(solutionRows(solver).every(row=>!row.bindings.length));
  const editor=send({...samples.draft(samples.demo('get'))});
  const getInput=editor.finderInputs.find(i=>i.source==='editor');
  assert(getInput && Object.values(editor.aliases).includes(getInput.id));
@@ -397,5 +426,42 @@ async function run(){
  assert.equal(label(edge(edge(px,'right'),'color')),'arc::Color::yellow');
  assert(send({probe:true,snapshot:false}).probe);
  console.log('PASS · full graph, ARC, orphan, cyclic links, unnamed key, address reuse, Index erase, String.size')
+ const expectedLessons=[
+  ['X=5'],['X=5','X=7'],[''],[],['X=7'],[],['X=1,Y=7','X=2,Y=5'],['X=1','X=3'],
+  ['X=1,Y=5,Z=3','X=2,Y=7,Z=4'],['X=2,Y=7'],['','X=5'],['X=2'],['X=5'],['X=3','X=5'],['X=5'],['X=5,X=7']
+ ];
+ invalid({finderLesson:0});invalid({finderLesson:17});
+ const lessonIds=new Set();
+ for(const [index,expected] of expectedLessons.entries()){
+  const number=index+1;
+  const {lesson}=send({finderLesson:number,snapshot:false});
+  assert.equal(lesson.number,number);
+  assert(!lessonIds.has(lesson.finder));lessonIds.add(lesson.finder);
+  const req={finder:lesson.finder,index:'knowledge',action:'match',input:lesson.input};
+  const page=send({finder:req,stability:number===1||number===16});
+  const rows=solutionRows(page);
+  assert.deepEqual(rows.map(row=>row.solution).sort(),expected,'Match lesson '+number);
+  if(number===14)assert.deepEqual(rows.map(row=>row.entries.length).sort(),[1,2]);
+  if(number===16){
+   assert.deepEqual(send({finderLesson:number,snapshot:false}).lesson,lesson);
+   const again=send({finder:req,stability:true});
+   assert.equal(again.stats.cells,page.stats.cells);
+   assert(!e.snapshot()[rows[0].id]);
+   assert.deepEqual(solutionRows(again).map(row=>row.solution),expected);
+   invalid({finder:{...req,action:'register'}})
+  }
+  if(number===5){
+   invalid({finder:{...req,action:'serialize'}});
+   invalid({finder:{...req,finder}});
+   const both=create('compileAsPrompt',node('Block',...['green','blue'].map(k=>
+    node('Equal',node('Get',leaf('Object','pixel'),leaf('Key',k)),leaf('UnknownVar','X')))));
+   assert(both.promptBlock && both.finder && !both.function);
+   const same=send({finder:{...req,input:both.op}});
+   assert.deepEqual(solutionRows(same).map(row=>row.solution),expected);
+   invalid({finder:{...req,input:both.op,action:'register'}})
+  }
+ }
+ assert.equal(output(operation('match',compiled.op,'knowledge'))[0],liveEntry);
+ console.log('PASS · 16 Match lessons, concrete bindings, original entries, prompt blocks, isolation and cleanup');
 }
 run().catch(e=>{console.error(e);process.exitCode=1});

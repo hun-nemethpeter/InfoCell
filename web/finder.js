@@ -47,7 +47,7 @@ async function openToolFinder(){
 
 function showToolFinder(){
  const state=session.finderUI??={index:finderIndexes[0],detail:false};
- const live=liveFinders();
+ const live=liveFinders(),lessons=matchLessons();
  if(!live.has(state.finder))state.finder=live.keys().next().value;
  const indexes=[
   L('Következmények','Consequences'),L('Önépítők','Self-builders'),
@@ -59,6 +59,9 @@ function showToolFinder(){
     <label for="tfInstance">${L('Példány','Instance')}</label>
     <select id="tfInstance"></select>
     <button class="primary" id="tfNew">${icon('plus',16)}${L('Új üres ToolFinder','New empty ToolFinder')}</button>
+    <select id="tfLesson" aria-label="${L('Oktatópéldák','Guided examples')}">
+     <option value="0">${lessons.length} ${L('oktatópélda…','guided examples…')}</option>
+    </select>
     <div class="spacer"></div>
     <div class="tfModes">
      <button id="tfLogical">${icon('network',16)}${L('Logikai nézet','Logical view')}</button>
@@ -66,6 +69,7 @@ function showToolFinder(){
     </div>
    </div>
    <div id="tfIndexes"></div>
+   <section id="tfGuide" hidden></section>
    <div id="tfOps">
     <div class="tfSource">
      <label for="tfInput">${L('Bemenet','Input')}</label>
@@ -88,6 +92,7 @@ function showToolFinder(){
     <div class="tfLeft">
      <div id="tfPath"></div>
      <div id="tfResult" role="status" hidden></div>
+     <div id="tfSolutions" hidden></div>
      <div id="tfCanvas" tabindex="0" role="region" aria-label="${L('ToolFinder gráf','ToolFinder graph')}">
       <div id="tfTree"></div>
      </div>
@@ -110,6 +115,19 @@ function showToolFinder(){
  // Inputs stay in the same World as the target, including descriptions that
  // belong to a library other than the selected finder.
  const input=$('tfInput'),resultBar=$('tfResult');
+ const guide=$('tfGuide'),lessonMenu=$('tfLesson'),solutions=$('tfSolutions');
+ const topics=[L('Alapok','Basics'),L('Közös változók','Shared variables'),
+  L('Összetett lekérdezések','Compound queries'),L('Ciklusok és azonosság','Loops and identity')];
+ topics.forEach((topic,i)=>{
+  const group=document.createElement('optgroup');
+  group.label=topic;
+  lessons.slice(4*i,4*i+4).forEach(([title],j)=>{
+   const n=4*i+j+1;
+   group.append(new Option(n+'. '+title,n))
+  });
+  lessonMenu.append(group)
+ });
+ const lessonQuery=()=>session.finderInputs.find(i=>i.source==='lesson'&&i.finder===state.finder&&i.query);
  let before=false,marked=new Set(),busy=false;
  state.inputs??={};
  const currentInput=()=>session.finderInputs.find(item=>item.id===+input.value&&(!item.tool||item.source===state.index));
@@ -128,13 +146,16 @@ function showToolFinder(){
    }
    input.append(el)
   }
+  if(kind==='knowledge')group(L('Oktatópélda','Guided example'),
+   inputs.filter(i=>i.source==='lesson'&&i.finder===state.finder).sort((a,b)=>b.query-a.query));
   group(L('Eszközleírások','Tool descriptions'),inputs.filter(i=>i.source===kind));
-  group('AST / OP',inputs.filter(i=>i.source==='studio'&&(kind!=='solvers'||i.equation)));
+  group('AST / OP',inputs.filter(i=>i.source==='studio'&&(!i.queryOnly||kind==='knowledge')&&(kind!=='solvers'||i.equation)));
   group(L('Példák','Examples'),inputs.filter(i=>i.source==='sample'&&(kind!=='solvers'||i.equation)));
   if(kind!=='solvers')group(L('Szerkesztett program','Editor program'),inputs.filter(i=>i.source==='editor'));
   const preferred=kind==='consequences'?'op::Set':'op::Get';
   const fallback=inputs.find(i=>i.source===kind&&nameOf(i.tool)===preferred);
-  const id=state.inputs[kind]||fallback?.id;
+  const lesson=kind==='knowledge'&&lessonQuery();
+  const id=lesson?(state.lessonInput||lesson.id):state.inputs[kind]||fallback?.id;
   if(id&&input.querySelector('option[value="'+id+'"]'))input.value=id;
   updateActions()
  }
@@ -144,13 +165,26 @@ function showToolFinder(){
   const empty=solver&&sizeOf(getEdge(state.finder,'tools'))==='0';
   $('tfInputCell').dataset.jump=input.value;
   $('tfInputCell').title=L('Bemeneti sejt','Input cell')+' #'+input.value;
-  $('tfSerialize').disabled=$('tfMatch').disabled=before||!item;
-  $('tfRegister').disabled=before||!item||noTool||empty;
+  const lesson=lessonQuery();
+  lessonMenu.disabled=before;
+  lessonMenu.value=lesson?.lesson||0;
+  input.title=input.selectedOptions[0]?.text||'';
+  $('tfMatch').disabled=before||!item;
+  $('tfSerialize').disabled=before||!item||!!item.queryOnly;
+  $('tfRegister').disabled=before||!item||noTool||empty||!!item.queryOnly||!!lesson;
   $('tfBefore').disabled=$('tfAfter').disabled=!state.comparison;
   $('tfBefore').setAttribute('aria-pressed',before);
   $('tfAfter').setAttribute('aria-pressed',!!state.comparison&&!before);
-  $('tfEdit').disabled=input.disabled=before;
+  input.disabled=before;
+  // Only the pixel exercises round-trip through the editor by name.
+  // Importing table identities, local scopes or two different X cells would
+  // silently change the meaning of the query.
+  const inspectOnly=item?.lesson>6;
+  $('tfEdit').disabled=before||inspectOnly;
+  $('tfEdit').title=inspectOnly?L('A példa eredeti sejtjeit a kocka ikonnal vizsgálhatod meg.','Use the cube to inspect the original cells in this example.'):'';
   const hint=before?L('Az előző állapotot látod. Az Utána gombbal térhetsz vissza.','Viewing the previous state. Select After to return.') :
+   lesson?L('A példa tényei rögzítettek. Saját tények felvételéhez nyiss új, üres ToolFindert.','Lesson facts are fixed. Create an empty ToolFinder to register your own facts.') :
+   item?.queryOnly?L('A blokk feltételeit a Match együtt vizsgálja.','Match evaluates all the conditions in the block together.') :
    empty?L('Előbb regisztrálj eszközöket a Következmények vagy az Önépítők fülön.','Register tools under Consequences or Self-builders first.') :
    solver?L('A Register a felvett eszközökből állítja elő a megoldókat. A Match a kiválasztott egyenletet keresi.','Register derives solvers from the registered tools. Match looks up the selected equation.') :
    fact?L('A Register a kiválasztott állítást a Tudás indexbe írja.','Register adds the selected statement to Knowledge.') :
@@ -159,7 +193,39 @@ function showToolFinder(){
   $('tfHint').textContent=hint;
   $('tfRegister').title=hint
  }
+ function showGuide(){
+  const lesson=lessonQuery(),r=state.comparison?.result;
+  guide.hidden=!lesson||state.index!=='knowledge';
+  if(guide.hidden){guide.replaceChildren();return}
+  const n=lesson.lesson,[title,question,answer]=lessons[n-1];
+  const solved=!before&&r?.action==='match'&&r.input===lesson.id;
+  const facts=session.finderInputs.filter(i=>i.finder===state.finder&&!i.query);
+  guide.innerHTML='<div><b>'+esc(title)+'</b> '+esc(solved?answer:question)+'</div>'+
+   '<div class="tfFacts"><strong>'+L('Tények','Facts')+'</strong>'+
+   facts.map(i=>'<button data-jump="'+i.id+'" title="#'+i.id+'">'+esc(nameOf(i.id))+'</button>').join('')+'</div>'+
+   '<div class="tfQuery">'+jump(lesson.id)+(solved?'':
+    +input.value===lesson.id?' → Match':before?'':'<button data-use="'+lesson.id+'">'+L('Kérdés visszaállítása','Restore query')+'</button>')+'</div>'+
+   (n<lessons.length?'<button id="tfNext" '+(before?'disabled':'')+'>'+L('Következő','Next')+' '+icon('arrow',14)+'</button>':'')
+ }
+ function showSolutions(r){
+  const ids=listValues(r.results,Infinity);
+  solutions.hidden=false;
+  const buttons=ids.map(id=>{
+   const bindings=matchBindings(id);
+   const names=bindings.map(b=>nameOf(b.key));
+   const text=bindings.map(({key,value},i)=>{
+    const name=names[i],duplicate=names.indexOf(name)!==names.lastIndexOf(name);
+    return name+(duplicate?' #'+key:'')+' = '+nameOf(value)
+   }).join(' · ')||L('Nincs konkrét kötés','No concrete binding');
+   return '<button data-solution="'+id+'" aria-pressed="'+(state.comparison.solution===id)+'" title="MatchResult #'+id+'">'+esc(text)+' <small>#'+id+'</small></button>'
+  });
+  solutions.innerHTML=jump(r.results,L('Megoldások','Solutions')+' · '+ids.length)+
+   (ids.length>1?'<button data-solution="0" aria-pressed="'+!state.comparison.solution+'">'+L('Mind','All')+'</button>':'')+buttons.join('')
+ }
  function report(){
+  showGuide();
+  solutions.hidden=true;
+  solutions.replaceChildren();
   marked.clear();
   resultBar.hidden=!state.comparison;
   if(!state.comparison){resultBar.replaceChildren();return}
@@ -170,13 +236,14 @@ function showToolFinder(){
    resultBar.innerHTML=prefix+'<span>'+L('Művelet előtt','Before operation')+'</span>';
    return
   }
-  const values=r.list?listValues(r.list):[];
+  const values=r.list?listValues(r.list,Infinity):[];
+  if(r.results)showSolutions(r);
   let info='',items='';
   if(r.action==='serialize'){
    info=jump(r.list,L('Kulcs','Key')+' · '+values.length);
    items=values.map(id=>'<button data-jump="'+id+'" title="#'+id+'">'+esc(nameOf(id))+'</button>').join('');
   }else{
-   const matches=new Set(values);
+   const matches=new Set(state.comparison.solution?listValues(getEdge(state.comparison.solution,'entries'),Infinity):values);
    const added=n=>n.entry>=old.graph[0]||!old.graph[n.entry];
    const nodes=Array.from(trie.values()).filter(n=>{
     if(!n.entry)return false;
@@ -188,7 +255,8 @@ function showToolFinder(){
     info=(r.tool?jump(r.tool):'')+'<strong>'+oldSize+' → '+sizeOf(index)+'</strong>';
     if(!nodes.some(added))info+='<span>'+L('Nincs új bejegyzés','No new entries')+'</span>'
    }else{
-    info=jump(r.list,L('Találatok','Matches')+' · '+values.length);
+    const count=state.comparison.solution?matches.size+'/'+values.length:values.length;
+    info=jump(r.list,L('Találatok','Matches')+' · '+count);
     if(!values.length)info+='<strong>'+L('Nincs találat','No match')+'</strong>';
     else if(r.index!==state.index)info+=esc(r.index)
    }
@@ -241,7 +309,8 @@ function showToolFinder(){
   }finally{lock(false)}
  }
  input.onchange=()=>{
-  state.inputs[state.index]=+input.value;
+  if(state.index==='knowledge'&&lessonQuery())state.lessonInput=+input.value;
+  else state.inputs[state.index]=+input.value;
   resetComparison();
   updateActions();report();render(false)
  };
@@ -285,6 +354,7 @@ function showToolFinder(){
    node=node.children[0]
   }
   const text=tokens.join(' · ')||'rootNode';
+  const fact=node.entry&&!guide.hidden&&label(getEdge(node.entry,'effect'));
   const tool=getEdge(node.entry,'tool'),closed=folded.has(node.id);
   const style=node.entry?'terminal':node.parent?'split':'root';
   const count=node.children.length;
@@ -293,7 +363,7 @@ function showToolFinder(){
   const toggle=closed?L('Kibontás','Expand'):L('Összecsukás','Collapse');
   const card=`<div class="tfCard ${style}${marked.has(node.id)?' marked':''}${trail.has(node.id)?' onPath':''}${node.id===state.node?' chosen':''}">
     <button data-node="${node.id}" title="${esc(text)} · #${node.id}">
-     <strong>${esc(text)}</strong><small>${esc(sub)}</small>
+     <strong>${esc(fact||text)}</strong><small>${esc(sub)}</small>
     </button>
     ${node.children.length?'<button class="tfToggle" data-fold="'+node.id+'" aria-expanded="'+!closed+'" aria-label="'+toggle+'">'+icon(closed?'plus':'minus',13)+'</button>':''}
    </div>`;
@@ -367,7 +437,11 @@ function showToolFinder(){
   }
   inspector.scrollTop=0;
   if(reset){
-   zoom(1);
+   if(!guide.hidden&&canvas.clientWidth>500){
+    fit();
+    if(scale>=.8)return;
+    zoom(.8)
+   }else zoom(1);
    // Scroll only the graph, keeping the controls in place on a narrow screen.
    const selected=tree.querySelector('.chosen').getBoundingClientRect();
    const box=canvas.getBoundingClientRect();
@@ -393,6 +467,16 @@ function showToolFinder(){
   if(b.id==='tfEdit')openStudio(currentInput());
   else if(d.action)operate(d.action);
   else if(b.id==='tfBefore'||b.id==='tfAfter')present(b.id==='tfBefore');
+  else if(b.id==='tfNext')loadLesson(+lessonMenu.value+1);
+  else if(d.solution){
+   state.comparison.solution=+d.solution;
+   const index=state.comparison.result.index;
+   if(index!==state.index)selectIndex(index);
+   else report();
+   state.node=marked.values().next().value||root;
+   if(state.comparison.solution)focus(state.comparison.solution);
+   else{state.cell=state.node;state.detail=false;back.length=0;render()}
+  }
   else if(d.use){
    input.value=d.use;
    input.onchange()
@@ -429,7 +513,37 @@ function showToolFinder(){
   else if(b.id==='tfScale')zoom(1);
   else if(b.id==='tfFit')fit()
  });
- $('tfInstance').onchange=e=>{resetComparison();state.finder=+e.target.value;selectIndex(state.index)};
+ function selectLesson(query){
+  resetComparison();
+  state.detail=false;
+  state.finder=query.finder;
+  state.lessonInput=query.id;
+  instances();selectIndex('knowledge')
+ }
+ async function loadLesson(number){
+  if(!number||before||busy)return;
+  const existing=session.finderInputs.find(i=>i.lesson===number&&i.query);
+  if(existing)return selectLesson(existing);
+  lock(true);
+  try{
+   const r=await request({finderLesson:number});
+   if(!r||!panel.isConnected||!dlg.open)return;
+   live.set(r.lesson.finder,nameOf(r.lesson.finder));
+   selectLesson({finder:r.lesson.finder,id:r.lesson.input})
+  }catch(err){
+   lessonMenu.value=lessonQuery()?.lesson||0;
+   $('tfStatus').textContent=err.message
+  }finally{lock(false)}
+ }
+ lessonMenu.options[0].disabled=true;
+ lessonMenu.onchange=()=>loadLesson(+lessonMenu.value);
+ $('tfInstance').onchange=e=>{
+  resetComparison();
+  state.finder=+e.target.value;
+  const lesson=lessonQuery();
+  if(lesson)selectLesson(lesson);
+  else selectIndex(state.index)
+ };
  $('tfNew').onclick=async()=>{
   lock(true);
   $('tfStatus').textContent=L('Példány létrehozása…','Creating instance…');

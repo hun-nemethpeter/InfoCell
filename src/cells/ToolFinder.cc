@@ -47,6 +47,7 @@ class IndexList final : public List
 {
 public:
     explicit IndexList(World& w) : List(w, w.std.Cell) {}
+    IndexList(World& w, CellI& valueType) : List(w, valueType) {}
     ~IndexList() override { clear(); }
 };
 
@@ -736,15 +737,70 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
     return findMatches(description, descriptionKind, LookupResult::builders);
 }
 
+// The deque keeps the graph addresses stable. Only final assignments are
+// materialized. KVPair keys can be any cell, including the reserved __type__.
+class ToolFinder::MatchResultList final : public List
+{
+public:
+    class Result final : public Object
+    {
+        std::deque<Object> pairs;
+        IndexList bindings;
+        IndexList entries;
+        std::set<CellI*> seen;
+
+    public:
+        Result(CellI& input, const SolverStateNode::Bindings& values) :
+            Object(input.w, input.w.std.MatchResult),
+            bindings(w, w.std.KVPair),
+            entries(w, w.std.ToolEntry)
+        {
+            set(w.id.input, input);
+            set(w.id.bindings, bindings);
+            set(w.id.entries, entries);
+            for (auto [variable, value] : values) {
+                auto& pair = pairs.emplace_back(w, w.std.KVPair);
+                pair.set(w.id.key, *variable);
+                pair.set(w.id.value, *value);
+                bindings.add(pair);
+            }
+        }
+
+        void include(CellI& entry)
+        {
+            if (seen.insert(&entry).second) entries.add(entry);
+        }
+    };
+
+    explicit MatchResultList(CellI& input) : List(input.w, input.w.std.MatchResult), input(input) {}
+    ~MatchResultList() override { clear(); }
+
+    Result& create(const SolverStateNode::Bindings& bindings = {})
+    {
+        auto& result = owned.emplace_back(input, bindings);
+        add(result);
+        return result;
+    }
+
+private:
+    CellI& input;
+    std::deque<Result> owned;
+};
+
+ToolFinder::Matches ToolFinder::match(CellI& description, DescriptionKind kind)
+{
+    auto results = std::make_unique<MatchResultList>(description);
+    auto entries = findMatches(description, kind, LookupResult::entries, results.get());
+    return { std::move(entries), std::move(results) };
+}
+
+std::unique_ptr<List> ToolFinder::matchResults(CellI& description, DescriptionKind kind)
+{
+    return match(description, kind).results;
+}
+
 std::unique_ptr<List> ToolFinder::matchEntries(CellI& description, DescriptionKind kind)
 {
-    if (kind == DescriptionKind::solver) {
-        auto entries = std::make_unique<IndexList>(w);
-        for (auto* entry : getSolvers(description, LookupResult::entries)) {
-            entries->add(*entry);
-        }
-        return entries;
-    }
     return findMatches(description, kind, LookupResult::entries);
 }
 
@@ -841,6 +897,7 @@ class ToolFinder::KnowledgeMatch
         Witness* previous;
         std::vector<CellI*> entries;
         bool used = false;
+        std::set<MatchResultList::Result*> solutions;
     };
 
     struct Row
@@ -911,7 +968,7 @@ class ToolFinder::KnowledgeMatch
         if (fresh) {
             auto& output = results.rows.emplace_back(row);
             if (entry) {
-                witnesses.push_back({ row.witness, {} });
+                witnesses.push_back({ row.witness, {}, false, {} });
                 output.witness = &witnesses.back();
             }
         }
@@ -1128,7 +1185,7 @@ public:
     KnowledgeMatch(ToolFinder& finder, List& entries) :
         finder(finder), id(finder.id), entries(entries) {}
 
-    void run(CellI& root)
+    void run(CellI& root, MatchResultList* results)
     {
         rows.emplace_back();
         push(root, true);
@@ -1139,37 +1196,59 @@ public:
         }
         // A later condition may have eliminated an entire branch. Mark only
         // complete proofs, then emit the surviving entries in statement order.
+        std::map<Bindings, MatchResultList::Result*> assignments;
         for (auto& row : rows) {
-            for (auto* p = row.witness; p && !p->used; p = p->previous) p->used = true;
+            if (!results) {
+                for (auto* p = row.witness; p && !p->used; p = p->previous) p->used = true;
+                continue;
+            }
+            // Different proofs can converge on the same assignment, e.g.
+            // through a registered wildcard and an exact literal.
+            if (!row.witness) continue;
+            auto [it, fresh] = assignments.try_emplace(*row.bindings);
+            if (fresh) it->second = &results->create(*row.bindings);
+            for (auto* p = row.witness; p; p = p->previous) {
+                if (!p->solutions.insert(it->second).second) break;
+                p->used = true;
+            }
         }
         std::set<CellI*> seen;
         for (auto& witness : witnesses) {
             if (!witness.used) continue;
             for (auto* entry : witness.entries) {
                 if (seen.insert(entry).second) entries.add(*entry);
+                for (auto* solution : witness.solutions) solution->include(*entry);
             }
         }
     }
 };
 
-std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKind descriptionKind, LookupResult result)
+std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKind descriptionKind, LookupResult result, MatchResultList* results)
 {
     TRACE(toolFinderExplore, "findMatches {}", description.label());
 
     auto ret = std::make_unique<IndexList>(w);
+    auto accept = [&](CellI& entry, const Bindings& bindings = {}) {
+        ret->add(entry);
+        if (results) results->create(bindings).include(entry);
+    };
+    if (descriptionKind == DescriptionKind::solver && result == LookupResult::entries) {
+        for (auto* entry : getSolvers(description, result)) accept(*entry);
+        return ret;
+    }
     auto& index = indexFor(descriptionKind);
     if (&description.__type__() == &std.ast.For && description.missing(id.statement)) {
         // A header describes the ordered defaults themselves. Only a loop
         // with a body starts the solver's per-item search.
         if (description.has(id.values) && result == LookupResult::entries) {
             auto key = descriptionKey(description, keyMode(descriptionKind));
-            if (index.hasKey(*key)) ret->add(index.getValue(*key));
+            if (index.hasKey(*key)) accept(index.getValue(*key));
         }
         return ret;
     }
     if (descriptionKind == DescriptionKind::knowledge) {
         if (result == LookupResult::entries) {
-            KnowledgeMatch(*this, *ret).run(description);
+            KnowledgeMatch(*this, *ret).run(description, results);
             return ret;
         }
         auto& type = description.__type__();
@@ -1178,15 +1257,15 @@ std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKin
     SolverState solverState(&index[id.rootNode], *this, description, descriptionKind);
     solverState.m_saveCapturePaths = result == LookupResult::builders;
 
-    solverState.m_resultFn = [this, &ret, result](SolverStateNode& solverNode) {
+    if (result == LookupResult::entries) solverState.startSolverNode().m_bindings = std::make_shared<Bindings>();
+    solverState.m_resultFn = [this, &ret, &accept, result](SolverStateNode& solverNode) {
         auto* entry = terminalEntry(*solverNode.m_nodePtr);
         if (!entry) {
             return;
         }
 
         if (result == LookupResult::entries) {
-            // An exact knowledge fact is a match even without a builder.
-            ret->add(*entry);
+            accept(*entry, *solverNode.m_bindings);
             return;
         }
         if (solverNode.m_capturedValue) {

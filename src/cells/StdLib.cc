@@ -694,6 +694,7 @@ Std::Std(World& w) :
     Map(w, w.std.Struct, "Map"),
     Map_Struct_Struct(w, w.std.Struct, "Map<Struct, Struct>"),
     MatchFrame(w, w.std.Struct, "MatchFrame"),
+    MatchResult(w, w.std.Struct, "MatchResult"),
     Number(w, w.std.Struct, "Number"),
     NumberSign(w, w.std.Enum, "NumberSign"),
     Stack(w, w.std.Struct, "Stack"),
@@ -2788,7 +2789,14 @@ StdLibAst::StdLibAst(World& w, Ast::Scope& scope) :
             member("builders", tt_("List", "valueType", "Cell")),
             member("solver", tt_("List", "valueType", "Cell")));
 
+    stdScope.add<Struct>("MatchResult")
+        .members(
+            member("input", "Cell"),
+            member("bindings", tt_("List", "valueType", "KVPair")),
+            member("entries", tt_("List", "valueType", "ToolEntry")));
+
     stdScope.add<Struct>("ToolFinder")
+        .typeAliases(typeAlias("resultType", tt_("List", "valueType", "MatchResult")))
         .members(
             member("tools", tt_("List", "valueType", "Cell")),
             member("consequences", tt_("TrieMap", "keyType", "Cell", "valueType", "ToolEntry")),
@@ -3207,6 +3215,7 @@ StdLib::StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler) :
     compiler.registerBuiltInStruct("std::LocalSymbol", std.LocalSymbol);
     compiler.registerBuiltInStruct("std::Map", std.Map);
     compiler.registerBuiltInStruct("std::MatchFrame", std.MatchFrame);
+    compiler.registerBuiltInStruct("std::MatchResult", std.MatchResult);
     compiler.registerBuiltInStruct("std::Number", std.Number);
     compiler.registerBuiltInStruct("std::Stack", std.Stack);
     compiler.registerBuiltInStruct("std::StackFrame", std.StackFrame);

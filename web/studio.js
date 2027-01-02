@@ -31,6 +31,7 @@ function studioSamples(ast){
  const parameter=name=>leaf('Parameter',name),index=()=>parameter('index'),k=()=>parameter('key');
  return {
   fact:node('Equal',get(),n(5)),query:node('Equal',get(),x()),
+  ...(ast?{common:node('Block',node('Equal',get(),x()),node('Equal',node('Get',pixel(),leaf('Key','blue')),x()))}:{}),
   equation:node('Equal',node('Add',x(),n(2)),n(5)),sum:node('Add',n(1),n(2)),
   set:node('Set',pixel(),key(),n(7)),
   remove:indexMethod(node('Block',
@@ -97,6 +98,7 @@ function studioProjection(root,ids){
    const operand=key=>read(getEdge(getEdge(getEdge(index,session.keys[key]),'value'),'value'),depth+1);
    return {kind:'Call',method:label(getEdge(getEdge(id,'method'),'value')),args:[operand('self'),operand('key')]}
   }
+  if(label(type)==='ast::Block')return studioNode('Block',...listValues(getEdge(id,'asts')).map(v=>read(v,depth+1)));
   if(type===types.Block){
    const block=studioNode('Block');
    for(let p=getEdge(id,'input');p;p=getEdge(p,'next'))block.args.push(read(getEdge(p,'input'),depth+1));
@@ -329,7 +331,9 @@ function showStudio(title,input,root){
   $('stUndo').disabled=!draft.undo.length;
   $('stRedo').disabled=!draft.redo.length;
   $('stCompile').disabled=invalid||unknown;
-  $('stPrompt').disabled=invalid||control;
+  const requiresFunction=Array.from(paths.values()).some(({node,parent})=>
+   node.kind==='Parameter'||flow.slice(1).includes(node.kind)||node.kind==='Block'&&parent&&parent.kind!=='Block');
+  $('stPrompt').disabled=invalid||isMethod()||requiresFunction;
   $('stBuild').disabled=invalid;
   $('stCount').textContent=nodes.length+L(' sejt',' cells');
   expression();
@@ -339,12 +343,13 @@ function showStudio(title,input,root){
    invalidMethod?L('Ellenőrizd a nevet, a paraméterhivatkozásokat és a Call self bemenetét (Member).','Check the name, parameter references and the Call self operand (Member).'):
    invalid?L('Töltsd ki a hiányzó mezőket. A számok 32 bites egészek.','Complete all fields. Numbers must be 32-bit integers.'):
    r?L('Elkészült. A sejteket az azonosítójukra kattintva vizsgálhatod meg.','Ready. Select an ID to inspect its cell.'):
-   ast&&unknown&&control?L('Az UnknownVar csak promptban, a vezérlés és a Parameter csak függvényben fordítható.','UnknownVar needs a prompt. Control flow and Parameter need a function.'):
+   ast&&unknown&&(isMethod()||requiresFunction)?L('Az UnknownVar csak promptban, a vezérlés és a Parameter csak függvényben fordítható.','UnknownVar needs a prompt. Control flow and Parameter need a function.'):
+   ast&&!requiresFunction&&!isMethod()&&draft.tree.kind==='Block'?L('A compileAsPrompt a blokk feltételeit közös ismeretlenekkel illeszti a ToolFinderben.','Use compileAsPrompt to match the block’s conditions with shared unknowns in ToolFinder.'):
    ast&&unknown?L('Az UnknownVar fordításához válaszd a compileAsPrompt gombot.','Use compileAsPrompt for UnknownVar.'):
    ast&&isMethod()?L('Az Index metódusban a Member a self típusát jelöli. A compile után beállíthatod a próbakulcsot.','Member refers to the type of self. After compiling, choose a test key for the Index.'):
    ast&&control?L('A compile függvényt készít. A Parameter neveiből Cell típusú paraméterek lesznek.','compile builds a function with a Cell parameter for each Parameter name.'):
    L('A fejlécben típust válthatsz, az értékeket a gráfon írhatod át.','Change types in the headers and edit values directly on the graph.');
-  result.innerHTML=r?[['ast','AST'],['function','op::Function'],['op','OP']].map(([key,title])=>
+  result.innerHTML=r?[['ast','AST'],['function','op::Function'],['op',r.promptBlock?'Prompt':'OP']].map(([key,title])=>
     r[key]?'<button data-explore="'+r[key]+'">'+title+' #'+r[key]+icon('external',12)+'</button>':'').join('')+
     (ast||unknown||pending()?pinButton(ast?r.ast:r.function||r.op):'')+
     (!ast&&!unknown&&!pending()?
@@ -416,7 +421,7 @@ function showStudio(title,input,root){
    draft.result=r;
    if(r.ast)state.records.set(r.ast,{mode:'ast',tree:structuredClone(draft.tree),result:r});
    if(r.finder)state.titles.set(r.op,studioExpression(draft.tree));
-   if(ast&&r.op){
+   if(ast&&r.op&&!r.promptBlock){
     const compiled=studioProjection(isMethod()?r.function:r.op);
     // Keep compiler-generated frame access paths legible on first open.
     function compact(n){
@@ -428,7 +433,8 @@ function showStudio(title,input,root){
     Object.assign(state.op,{tree:compiled,selected:'r',result:r});
     state.mode='op'
    }
-   if(r.op){
+   if(r.promptBlock)state.records.set(r.op,state.records.get(r.ast));
+   else if(r.op){
     const record={mode:'op',tree:structuredClone(state.op.tree),result:r};
     state.records.set(r.op,record);
     if(r.function)state.records.set(r.function,record)
@@ -464,10 +470,13 @@ function showStudio(title,input,root){
   const id=draft.result.op;
   const ui=session.finderUI??={index:'knowledge',detail:false};
   const item=session.finderInputs.find(i=>i.id===id);
-  if(ui.index==='solvers'&&!item.equation)ui.index='knowledge';
+  if(item.queryOnly||ui.index==='solvers'&&!item.equation)ui.index='knowledge';
   ui.inputs??={};
-  ui.inputs[ui.index]=id;
-  ui.inputs.knowledge=id;
+  if(ui.index==='knowledge'&&session.finderInputs.some(i=>i.source==='lesson'&&i.finder===ui.finder))ui.lessonInput=id;
+  else{
+   ui.inputs[ui.index]=id;
+   ui.inputs.knowledge=id
+  }
   delete ui.comparison;showToolFinder()
  }
  tree.onfocusin=e=>{

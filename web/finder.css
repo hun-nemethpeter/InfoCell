@@ -148,3 +148,45 @@ dialog:has(#finderPanel) .scroll{padding:0}
  #tfResult .tfFlow{flex-basis:100%}
  .tfLeft{height:clamp(340px,52dvh,560px)}
 }
+/* Guided queries and the solution cells read from the live graph. */
+#tfLesson{width:clamp(195px,19vw,252px);height:37px;font-size:.84rem;font-weight:580;border-color:#b5c8ec;background-color:#f1f6ff;color:#194da4}
+#finderPanel select option,#finderPanel select optgroup{background:white;color:#193454}
+#tfGuide:not([hidden]){display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px 12px;padding:10px 20px;background:#edf4ff;border-top:1px solid #d5e5ff;color:#294469;font-size:.84rem;line-height:1.45}
+#tfGuide b{color:#1442aa;margin-right:8px}
+#tfGuide .tfFacts,#tfGuide .tfQuery{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:.77rem;min-width:0}
+.tfFacts button,#tfGuide .jump{font:550 .77rem var(--mono);padding:4px 7px;background:white;border:1px solid #c9d9f3;color:#234871;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#tfGuide .jump{color:#593298;background:#fbf9ff;border-color:#d6c6f4}
+#tfGuide #tfNext{grid-area:1/2;font-size:.8rem;color:#164db5;justify-self:end}
+#tfGuide .tfFacts{grid-column:1/-1}
+#tfGuide .tfQuery{grid-column:1/-1;color:#1547bd;font-weight:650}
+#tfGuide button:hover:not(:disabled){background:#dce9ff}
+#tfGuide:not([hidden])+#tfOps #tfMatch:not(:disabled){background:#194ed6;border-color:#194ed6;color:white}
+#tfSolutions:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px;max-height:105px;overflow:auto;flex:none;padding:8px 16px;border-bottom:1px solid #cde6e0;background:#f1fbf7;scrollbar-width:thin}
+#tfSolutions button{font:600 .79rem var(--mono);color:#00634c;background:#fff;border:1px solid #a2d8ca;padding:6px 9px;white-space:normal;overflow-wrap:anywhere;max-width:100%}
+#tfSolutions .jump{font-family:inherit;border:0;background:transparent;padding-inline:0;margin-right:4px}
+#tfSolutions button[aria-pressed=true],#tfSolutions button:hover{background:#076951;color:#fff;border-color:#076951}
+#tfSolutions small{font-weight:450;opacity:.85;color:inherit}
+.matchBinding{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+@media(min-width:731px){
+ #finderPanel:has(#tfGuide:not([hidden])) .tfWorkspace{height:clamp(390px,calc(92dvh - 420px),690px)}
+ #tfGuide:not([hidden])~.tfWorkspace #tfTree{padding:10px;--stem:17px}
+ #tfGuide:not([hidden])~.tfWorkspace .tfBranch{padding-block:3px}
+ #tfGuide:not([hidden])~.tfWorkspace .tfCard{min-height:0}
+ #tfGuide:not([hidden])~.tfWorkspace .tfCard>button:first-child{min-height:0;padding-block:5px;gap:2px}
+ #tfGuide:not([hidden])~.tfWorkspace .tfCard.terminal:not(.raw){width:184px}
+}
+@media(max-width:730px){
+ #tfLesson{width:100%}
+ #tfGuide:not([hidden]){padding:9px;gap:5px;font-size:.78rem}
+ #tfGuide #tfNext{padding:4px}
+ #tfSolutions:not([hidden]){padding:6px;gap:4px}
+ #tfSolutions button{font-size:.74rem;padding:5px}
+}
+@media(min-width:1000px){
+ #tfGuide:not([hidden]){grid-template-columns:1fr auto auto}
+ #tfGuide>div:first-child{grid-column:1/3}
+ #tfGuide #tfNext{grid-area:1/3}
+ #tfGuide .tfFacts{grid-column:1/2}
+ #tfGuide .tfQuery{grid-column:2/4}
+ #finderPanel:has(#tfGuide:not([hidden])) .tfWorkspace{height:clamp(390px,calc(92dvh - 388px),690px)}
+}
