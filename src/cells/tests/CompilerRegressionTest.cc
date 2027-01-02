@@ -272,6 +272,18 @@ public:
     using Compiler::Compiler;
     using Compiler::instantiateAst;
     using Compiler::instantiateTemplateParamType;
+    using Compiler::resolveTypesInScope;
+
+    bool hasPendingTypes() const
+    {
+        return !m_unknownInstances.empty() || !m_unknownStructs.empty() || !m_structReferences.empty();
+    }
+
+    bool usesLibrary(Library& expected) const
+    {
+        return m_libraryPtr == &expected && m_toolFinderPtr == &expected.toolFinder()
+            && m_scope == &expected.scope() && m_resolvedScope == &expected[id.resolvedScope];
+    }
 
     void populateTables(Ast::Scope& scope, Ast::KVPair& entry)
     {
@@ -286,6 +298,111 @@ public:
         getOrCreateStructReference(key, m_unknownInstances, [&](CellI&) -> CellI& { return entry[id.value]; });
     }
 };
+
+TEST_F(CompilerRegressionTest, CompletedInstancesAreReusedAcrossCompilationPasses)
+{
+    declareBox();
+    declareUseOfBox();
+    scope.add<Ast::Function>("again")
+        .parameters(ast.parameterDeclaration("arg", ast.templatedType("Box", "T", ast._(std.Number))))
+        .instructions(ast.return_());
+    CompilerProbe probe(w);
+    probe.compile(library);
+    EXPECT_FALSE(probe.hasPendingTypes());
+    auto& key     = w.templateId("sample::Box", w.name("T"), std.Number);
+    auto& box     = library.getStruct(key);
+    auto& members = box[id.members];
+    EXPECT_EQ(&library.getFunction("sample::use")[id.parameters][w.name("arg")][id.type], &box);
+    EXPECT_EQ(&library.getFunction("sample::again")[id.parameters][w.name("arg")][id.type], &box);
+    EXPECT_EQ(library.structs().size(), 1);
+
+    auto& function = scope.getItem<Ast::Function>("use");
+    EXPECT_EQ(&probe.compileAsDescription(ast._(_2_), function)[id.value], &_2_);
+    EXPECT_EQ(&probe.compileAsPrompt(ast._(_1_))[id.value], &_1_);
+    scope.add<Ast::Function>("more")
+        .parameters(ast.parameterDeclaration("arg", ast.templatedType("Box", "T", ast._(std.Cell))))
+        .instructions(ast.return_());
+    probe.compile(library);
+
+    EXPECT_FALSE(probe.hasPendingTypes());
+    EXPECT_EQ(&library.getStruct(key), &box);
+    EXPECT_EQ(&box[id.members], &members);
+    EXPECT_EQ(library.structs().size(), 2);
+    auto& other = library.getStruct(w.templateId("sample::Box", w.name("T"), std.Cell));
+    EXPECT_NE(&other, &box);
+    EXPECT_EQ(&static_cast<Map&>(other[id.members]).getValue(w.name("item"))[id.type], &std.Cell);
+}
+
+TEST_F(CompilerRegressionTest, LinkedTemplateDependenciesStayWithTheRequester)
+{
+    auto& other = root.add<Ast::Scope>("other");
+    library.include(w.stdLib());
+    auto& original = w.stdLib().scope().getItem<Ast::Scope>("std")[id.resolvedScope];
+    scope.add<Ast::Struct>("Record");
+    scope.add<Ast::Function>("use")
+        .parameters(ast.parameterDeclaration("records", ast.templatedType("std::List", "valueType", ast.typeName("Record"))))
+        .instructions(ast.return_());
+    compiler.compile(library);
+
+    auto& record = library.getStruct("sample::Record");
+    auto& local  = static_cast<Ast::Scope&>(scope[id.resolvedScope]);
+    auto& sibling = static_cast<Ast::Scope&>(other[id.resolvedScope]);
+    for (auto* name : { "List", "ListNode" }) {
+        auto& key = w.templateId(name, id.valueType, record);
+        EXPECT_TRUE(local.hasItem<Ast::Struct>(key));
+        EXPECT_FALSE(sibling.hasItem<Ast::Struct>(key));
+        EXPECT_FALSE(static_cast<Ast::Scope&>(original).hasItem<Ast::Struct>(key));
+        EXPECT_FALSE(w.stdLib().structs().hasKey(w.templateId(std::string("std::") + name, id.valueType, record)));
+    }
+    EXPECT_FALSE(root.getItem<Ast::Scope>("std").has(id.resolvedScope));
+    EXPECT_EQ(&w.stdLib().scope().getItem<Ast::Scope>("std")[id.resolvedScope], &original);
+    auto& node = library.getStruct(w.templateId("std::ListNode", id.valueType, record));
+    auto& members = static_cast<Map&>(node[id.members]);
+    EXPECT_EQ(&members.getValue(id.next)[id.type], &node);
+    EXPECT_EQ(&members.getValue(id.previous)[id.type], &node);
+    EXPECT_EQ(&members.getValue(id.value)[id.type], &record);
+}
+
+TEST_F(CompilerRegressionTest, RecursiveResolutionRestoresBothScopes)
+{
+    CompilerProbe probe(w);
+    probe.compile(library);
+    Ast::Scope nested(w, "nested");
+    nested.add<Ast::Scope>("first").add<Ast::Scope>("child");
+    nested.add<Ast::Scope>("last");
+    probe.resolveTypesInScope(nested);
+    EXPECT_TRUE(probe.usesLibrary(library));
+}
+
+TEST_F(CompilerRegressionTest, FailedInstantiationDoesNotPoisonTheNextCompilation)
+{
+    CompilerProbe probe(w);
+    probe.compile(library);
+    Ast::Scope secondRoot(w, "secondRoot");
+    auto& second = secondRoot.add<Ast::Scope>("second");
+    Library next(w, secondRoot, "next");
+    auto& outer = second.add<Ast::StructT>("Outer");
+    outer.templateParams(ast.parameterDeclaration("T", ast._(std.Struct)));
+    outer.addMember(ast.member("item", ast.templatedType("Inner", "T", ast.templateParam(w.name("T")))));
+    second.add<Ast::Function>("use")
+        .parameters(ast.parameterDeclaration("arg", ast.templatedType("Outer", "T", ast._(std.Number))))
+        .instructions(ast.return_());
+
+    EXPECT_THROW(probe.compile(next), std::string);
+    EXPECT_TRUE(probe.usesLibrary(library));
+    EXPECT_FALSE(probe.hasPendingTypes());
+    EXPECT_EQ(&probe.compileAsPrompt(ast._(_1_))[id.value], &_1_);
+
+    auto& inner = second.add<Ast::StructT>("Inner");
+    inner.templateParams(ast.parameterDeclaration("T", ast._(std.Struct)));
+    inner.addMember(ast.member("number", ast.templateParam(w.name("T"))));
+    probe.compile(next);
+    EXPECT_TRUE(probe.usesLibrary(next));
+    EXPECT_FALSE(probe.hasPendingTypes());
+    auto& outerType = next.getStruct(w.templateId("second::Outer", w.name("T"), std.Number));
+    auto& innerType = next.getStruct(w.templateId("second::Inner", w.name("T"), std.Number));
+    EXPECT_EQ(&static_cast<Map&>(outerType[id.members]).getValue(w.name("item"))[id.type], &innerType);
+}
 
 TEST_F(CompilerRegressionTest, InstantiationPreservesTypeName)
 {

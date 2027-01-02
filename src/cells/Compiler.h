@@ -15,6 +15,9 @@ class Compiler
 {
     Compiler(const Compiler&) = delete;
 
+    class ScopeGuard;
+    void clearResolutionState();
+
 public:
     Compiler(World& w);
     ~Compiler();

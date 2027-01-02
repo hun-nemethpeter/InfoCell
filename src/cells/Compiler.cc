@@ -16,6 +16,42 @@ struct Line {
 namespace infocell {
 namespace cells {
 
+// Name lookup and the destination of generated types can belong to different
+// scopes. Always enter and restore them together, including on exceptions.
+class Compiler::ScopeGuard
+{
+public:
+    ScopeGuard(Compiler& compiler, Ast::Scope& lookup, Ast::Scope& destination) :
+        compiler(compiler),
+        scope(compiler.m_scope),
+        resolvedScope(compiler.m_resolvedScope),
+        function(compiler.m_currentFn),
+        owner(compiler.m_currentStruct)
+    {
+        compiler.m_scope         = &lookup;
+        compiler.m_resolvedScope = &destination;
+        compiler.m_currentFn     = nullptr;
+        compiler.m_currentStruct = nullptr;
+    }
+
+    ScopeGuard(const ScopeGuard&) = delete;
+
+    ~ScopeGuard()
+    {
+        compiler.m_scope         = scope;
+        compiler.m_resolvedScope = resolvedScope;
+        compiler.m_currentFn     = function;
+        compiler.m_currentStruct = owner;
+    }
+
+private:
+    Compiler& compiler;
+    Ast::Scope* scope;
+    Ast::Scope* resolvedScope;
+    Ast::Function* function;
+    Ast::Base* owner;
+};
+
 Compiler::Compiler(World& w) :
     w(w),
     id(w.id),
@@ -30,18 +66,35 @@ Compiler::Compiler(World& w) :
 
 Compiler::~Compiler()
 {
-    m_unknownInstances.clear();
-    m_unknownStructs.clear();
-    m_structs.clear();
+    clearResolutionState();
     m_earlyEnumValues.clear();
     m_earlyStructs.clear();
 }
 
+void Compiler::clearResolutionState()
+{
+    // Drop the indexes before releasing the reference cells they borrow.
+    // Compiled types remain reachable from the library and the resolved AST.
+    if (!m_unknownInstances.empty()) m_unknownInstances.clear();
+    if (!m_unknownStructs.empty()) m_unknownStructs.clear();
+    if (!m_structs.empty()) m_structs.clear();
+    m_structReferences.clear();
+}
+
 void Compiler::compile(Library& library)
 {
+    auto* previousLibrary    = m_libraryPtr;
+    auto* previousToolFinder = m_toolFinderPtr;
     m_libraryPtr    = &library;
     m_toolFinderPtr = &m_libraryPtr->toolFinder();
-    compile(library.scope());
+    try {
+        compile(library.scope());
+    } catch (...) {
+        clearResolutionState();
+        m_libraryPtr    = previousLibrary;
+        m_toolFinderPtr = previousToolFinder;
+        throw;
+    }
 }
 
 /*
@@ -73,6 +126,10 @@ Library& Compiler::compile(Ast::Scope& scope)
 
     m_libraryPtr->set(id.scope, scope);
     m_libraryPtr->set(id.resolvedScope, resolvedScope);
+
+    // Subsequent descriptions use the last successfully compiled library.
+    m_scope         = &scope;
+    m_resolvedScope = &resolvedScope;
 
     return *m_libraryPtr;
 }
@@ -112,8 +169,6 @@ Object& Compiler::compileAsPrompt(Ast::Base& prompt, Library& library)
         for (auto& entry : prompt[id.prompt]) addEntry(entry);
         resolved.addPrompt(entries);
     }
-    instantiateTemplateInstances();
-
     return static_cast<Object&>(compilePromptInFunctionAst(resolved));
 }
 
@@ -293,6 +348,8 @@ void Compiler::registerEarlyStructs()
         auto& structRefAst   = earlyStructKV[id.value][id.key];
         auto& compiledStruct = earlyStructKV[id.value][id.value];
 
+        if (m_libraryPtr && compiledStructs().hasKey(structId)) continue;
+
         TRACE(compileStruct, "early struct: {}", earlyStructKV[id.key].label());
 
         auto& structReference = m_structReferences.emplace_back(w, std.StructReference);
@@ -339,8 +396,7 @@ Ast::Scope& Compiler::resolveTypesInScope(Ast::Scope& scope)
 {
     auto& resolvedScope = *new Ast::Scope(w, scope.label());
     scope.set(id.resolvedScope, resolvedScope);
-    m_scope = &scope;
-    m_resolvedScope = &resolvedScope;
+    ScopeGuard context(*this, scope, resolvedScope);
 
     if (scope.has(id.variables)) {
         for (CellI& origAstVarCell : scope.items<Ast::Var>()) {
@@ -378,7 +434,6 @@ Ast::Scope& Compiler::resolveTypesInScope(Ast::Scope& scope)
             }
             Ast::Scope& resolvedAstScope = resolveTypesInScope(origAstScope);
             resolvedScope.add<Ast::Scope>(resolvedAstScope);
-            m_scope = &scope;
         }
     }
 
@@ -1332,8 +1387,10 @@ Ast::Base* Compiler::findAstByNameInOneScope(Ast::Scope* currentScope, CellI& sc
 
 void Compiler::instantiateTemplateInstances()
 {
-    int instantiedNum      = 0;
-    int unknownInstanceNum = 0;
+    // TrieMap iterates its live list. Resolving a body may append more work.
+    // Keep every key indexed until the pass ends so recursive uses share the
+    // same placeholder, including references back to an earlier instance.
+    int processed = 0;
     for (CellI& unknownInstanceSlot : m_unknownInstances) {
         CellI& unknownInstance  = unknownInstanceSlot[id.value];
         auto& unknownInstanceId = unknownInstance[id.id];
@@ -1370,16 +1427,15 @@ void Compiler::instantiateTemplateInstances()
         ss << ">";
         TRACE(compileStruct, ss.str());
 
-        // we instantiate the template where we found it not where it belongs to
-        // so std::List<Test> will not be instantiated in the std:: resolved scope
-        auto& resolvedIdScope  = static_cast<Ast::Scope&>(unknownInstance[id.resolvedScope]);
-        auto& compiledStruct   = static_cast<Ast::Struct&>(unknownInstance[id.value][id.ast]);
-        m_scope                = &idScope;
-        auto& structT          = idScope.getItem<Ast::StructT>(templateId);
-        auto& instantiedStruct = instantiateStructT(structT, compiledStruct, templateParams);
-        auto& resolvedStruct   = resolveTypesInStruct(instantiedStruct);
-        resolvedIdScope.add<Ast::Struct>(resolvedStruct);
-        instantiedNum = unknownInstanceNum++ + 1;
+        // Look up std::List<T> in std, but emit it and its dependencies in
+        // the resolved scope that requested this specialization.
+        auto& destination = static_cast<Ast::Scope&>(unknownInstance[id.resolvedScope]);
+        ScopeGuard context(*this, idScope, destination);
+        auto& compiledStruct = static_cast<Ast::Struct&>(unknownInstance[id.value][id.ast]);
+        auto& structT        = idScope.getItem<Ast::StructT>(templateId);
+        auto& instance       = instantiateStructT(structT, compiledStruct, templateParams);
+        destination.add<Ast::Struct>(resolveTypesInStruct(instance));
+        ++processed;
     }
 
     // Keep forward references indexed until validation. Removing entries one
@@ -1393,10 +1449,10 @@ void Compiler::instantiateTemplateInstances()
             unresolved = true;
         }
     }
-    if (unresolved || m_unknownInstances.size() != instantiedNum) {
+    if (unresolved || m_unknownInstances.size() != processed) {
         panic("Referencing an unknown type!");
     }
-    if (!m_unknownStructs.empty()) m_unknownStructs.clear();
+    clearResolutionState();
 }
 
 Ast::Struct& Compiler::instantiateStructT(Ast::StructT& structT, Ast::Struct& compiledStruct, List& inputParams)
@@ -1667,8 +1723,7 @@ Ast::Base& Compiler::instantiateAst(CellI& ast, CellI& selfType, Map& inputParam
 
 void Compiler::compileInstructionsInScope(Ast::Scope& scope, Ast::Scope& resolvedScope)
 {
-    m_scope         = &scope;
-    m_resolvedScope = &resolvedScope;
+    ScopeGuard context(*this, scope, resolvedScope);
 
     if (resolvedScope.has(id.variables)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Var>()) {
@@ -1707,9 +1762,6 @@ void Compiler::compileInstructionsInScope(Ast::Scope& scope, Ast::Scope& resolve
             auto& nextScope         = scope.getItem<Ast::Scope>(kvPair[id.key]);
 
             compileInstructionsInScope(nextScope, nextResolvedScope);
-
-            m_scope         = &scope;
-            m_resolvedScope = &resolvedScope;
         }
     }
 }
@@ -2386,6 +2438,7 @@ void Compiler::checkMethodCall(CellI& astType, CellI& astMethodId)
 
 void Compiler::compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolvedScope)
 {
+    ScopeGuard context(*this, scope, resolvedScope);
     if (resolvedScope.has(id.functions)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Function>()) {
             Ast::Function& astFunction = static_cast<Ast::Function&>(kvPair[id.value]);
@@ -2418,9 +2471,6 @@ void Compiler::compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolved
             auto& nextScope         = scope.getItem<Ast::Scope>(kvPair[id.key]);
 
             compileDescriptionInScope(nextScope, nextResolvedScope);
-
-            m_scope         = &scope;
-            m_resolvedScope = &resolvedScope;
         }
     }
 }
