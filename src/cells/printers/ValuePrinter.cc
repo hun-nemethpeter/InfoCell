@@ -1,923 +1,653 @@
-#include <fmt/core.h>
-
 #include "ValuePrinter.h"
-#include "cells/World.h"
+#include "cells/OpTraversal.h"
+
+#include <algorithm>
+#include <optional>
+#include <unordered_set>
 
 namespace infocell {
 namespace cells {
+namespace {
 
+// Bound both recursion and repeated expansion of a shared subgraph.
+constexpr int maxDepth = 64;
+constexpr int maxNodes = 2048;
+constexpr int maxItems = 256;
+constexpr int postfix = 7;
+
+struct Infix
+{
+    const char* text;
+    int precedence;
+};
+
+Infix infix(CellI& type)
+{
+    auto& op = type.w.std.op;
+    if (&type == &op.Or) return { " or ", 1 };
+    if (&type == &op.And) return { " and ", 2 };
+    if (&type == &op.Same) return { " is ", 3 };
+    if (&type == &op.NotSame) return { " is not ", 3 };
+    if (&type == &op.Equal) return { " == ", 3 };
+    if (&type == &op.NotEqual) return { " != ", 3 };
+    if (&type == &op.LessThan) return { " < ", 4 };
+    if (&type == &op.LessThanOrEqual) return { " <= ", 4 };
+    if (&type == &op.GreaterThan) return { " > ", 4 };
+    if (&type == &op.GreaterThanOrEqual) return { " >= ", 4 };
+    if (&type == &op.Add) return { " + ", 5 };
+    if (&type == &op.Subtract) return { " - ", 5 };
+    if (&type == &op.Multiply) return { " * ", 6 };
+    if (&type == &op.Divide) return { " / ", 6 };
+    return { nullptr, 0 };
+}
+
+CellI* constant(CellI& cell)
+{
+    auto& type = cell.__type__();
+    auto& std  = cell.w.std;
+    auto& id   = cell.w.id;
+    if (&type == &std.ast.ResolvedType && cell.has(id.compiled)) return &cell[id.compiled];
+    if ((&type == &std.ast.ConstVar || &type == &std.op.ConstVar) && cell.has(id.value)) return &cell[id.value];
+    return nullptr;
+}
+
+std::string valueLabel(CellI& cell)
+{
+    if (!cell.label().empty()) return cell.label();
+    // Hybrid values created outside the world's pools need not have labels.
+    if (auto* number = dynamic_cast<Number*>(&cell)) return std::to_string(number->value());
+    if (auto* string = dynamic_cast<String*>(&cell)) return string->value();
+    return "<empty>";
+}
+
+std::string typeName(CellI& type)
+{
+    auto& id = type.w.id;
+    if (&type.__type__() == &type.w.std.ast.TypeName && type.has(id.name)) {
+        std::string name;
+        if (type.has(id.scopes)) {
+            int count = 0;
+            for (auto& scope : type[id.scopes]) {
+                if (++count > maxItems) return name + "...";
+                name += scope.label() + "::";
+            }
+        }
+        return name + type[id.name].label();
+    }
+    auto* value = constant(type);
+    return value ? value->label() : type.label();
+}
+
+// A lowered for starts by assigning the compiler's private iterator. Its
+// symbol points back to the resolved loop, even if a user local has the same name.
+CellI* blockSource(CellI& block)
+{
+    auto& id  = block.w.id;
+    auto& ast = block.w.std.ast;
+    auto& op  = block.w.std.op;
+    if (block.has(id.ast) && &block[id.ast].__type__() == &ast.New) return &block[id.ast];
+    if (block.missing(id.input)) return nullptr;
+    auto& step = block[id.input];
+    if (&step.__type__() != &op.Activate || step.missing(id.input)) return nullptr;
+    auto& set = step[id.input];
+    if (&set.__type__() != &op.Set || set.missing(id.cell)) return nullptr;
+    auto& target = set[id.cell];
+    if (&target.__type__() != &op.Get || target.missing(id.ast)) return nullptr;
+    auto& var = target[id.ast];
+    if (&var.__type__() != &ast.Var || var.missing(id.symbol) || var[id.symbol].missing(id.declaration)) return nullptr;
+    auto& loop = var[id.symbol][id.declaration];
+    if (&loop.__type__() == &ast.For && loop.has(id.iterator) && &loop[id.iterator] == &var) return &loop;
+    return nullptr;
+}
+
+// AST calls have a list of initializers. OP calls use either a map or
+// a parameter object. Preserve argument order independently of self's position.
+struct Arguments
+{
+    explicit Arguments(CellI& cell)
+    {
+        auto& id = cell.w.id;
+        if (cell.missing(id.parameters)) return;
+        auto& args = cell[id.parameters];
+        auto& type = cell.__type__();
+        auto& ast  = cell.w.std.ast;
+        int count  = 0;
+        if (&type == &ast.Call || &type == &ast.New) {
+            for (auto& arg : args) {
+                if (++count > maxItems) break;
+                values.emplace_back(&arg[id.key], &arg[id.value]);
+            }
+        } else {
+            const bool mapped = CallArguments::isMap(args);
+            if (mapped && args.missing(id.list)) return;
+            auto& schema = args.__type__();
+            if (!mapped && (schema.missing(id.members) || schema[id.members].missing(id.list))) return;
+            CallArguments cursor(args);
+            while (cursor.next()) {
+                if (++count > maxItems) break;
+                auto& key = cursor.key();
+                if (&key == &id.__type__ || (!mapped && args.missing(key))) continue;
+                values.emplace_back(&key, &cursor.operand());
+            }
+        }
+        truncated = count > maxItems;
+    }
+
+    CellI* find(CellI& key) const
+    {
+        for (auto [name, value] : values) {
+            if (name == &key) return value;
+        }
+        return nullptr;
+    }
+
+    std::vector<std::pair<CellI*, CellI*>> values;
+    bool truncated = false;
+};
+
+} // namespace
 
 CellValuePrinter::CellValuePrinter(World& w) :
     NodeBase(w)
 {
 }
 
-bool CellValuePrinter::prefixByAstVariableType(CellI& astVariable)
+std::string CellValuePrinter::print(CellI& cell)
 {
-    if (&astVariable.__type__() == &w.std.ast.Self) {
-        m_ss << "self";
-        return true;
-    } else if (&astVariable.__type__() == &w.std.ast.ConstVar) {
-        m_ss << astVariable[w.id.value].label();
-        return true;
-    } else if (&astVariable.__type__() == &w.std.ast.Member) {
-        m_ss << "m_" << astVariable[w.id.key].label();
-        return true;
-    } else if (&astVariable.__type__() == &w.std.ast.Parameter) {
-        m_ss << "p_" << astVariable[w.id.key].label();
-        return true;
-    } else if (&astVariable.__type__() == &w.std.ast.Var) {
-        m_ss << "var_" << astVariable[w.id.name].label();
-        return true;
-    }
-
-    return false;
+    m_ss.str({});
+    m_ss.clear();
+    m_indent    = 0;
+    m_remaining = maxNodes;
+    m_path.clear();
+    m_symbolIds.clear();
+    m_nameCounts.clear();
+    printImpl(cell);
+    return m_ss.str();
 }
 
-void CellValuePrinter::printOpBlock(CellI& cell)
+void CellValuePrinter::printImpl(CellI& cell, int precedence)
 {
-    CellI& ast = cell[w.id.ast];
-    if (&ast.__type__() == &w.std.ast.Call) {
-        if (ast.has(w.id.parameters) && (&ast[w.id.parameters][w.id.first][w.id.value][w.id.key] == &w.id.self)) {
-            CellI& selfParameterValue = ast[w.id.parameters][w.id.first][w.id.value][w.id.value];
-            if (isThisCallAGetter(ast) && cell.label() != "New { call constructor; }") {
-                CellI& compiledSelfValue = cell[w.id.parameters][w.id.list][w.id.first][w.id.value][w.id.value];
-                printImpl(cell[w.id.parameters][w.id.list][w.id.first][w.id.value]);
-            }
-            prefixByAstVariableType(selfParameterValue);
-        }
-        if (&cell.__type__() == &w.std.op.Call) {
-            printOpCall(cell);
-        }
+    if (!m_remaining || m_path.size() >= maxDepth) {
+        m_ss << "...";
         return;
     }
-    if (&ast.__type__() == &w.std.ast.New) {
-        m_ss << "new ";
-        CellI* objectTypePtr = nullptr;
-        if (ast[w.id.objectType].isA(w.std.ast.ConstVar)) {
-            objectTypePtr = &ast[w.id.objectType][w.id.value];
-            m_ss << objectTypePtr->label();
-        } else if (ast[w.id.objectType].isA(w.std.ast.ResolvedType)) {
-            objectTypePtr = &ast[w.id.objectType][w.id.compiled];
-            m_ss << objectTypePtr->label();
-        } else {
-            throw "Unexpected AST type!";
-        }
-        CellI& objectType = *objectTypePtr;
-        if (ast.has(w.id.constructor)) {
-            CellI& constructorOps = cell[w.id.input][w.id.next][w.id.input];
-            printOpBlock(constructorOps);
-        }
+    --m_remaining;
+    // Only ancestors form a cycle. Shared operands are printed at each use.
+    if (std::find(m_path.begin(), m_path.end(), &cell) != m_path.end()) {
+        m_ss << "<cycle>";
         return;
     }
-    m_ss << "{\n";
-    m_indent++;
-    CellI* activeNodePtr = &cell[w.id.input];
-    while (activeNodePtr) {
-        CellI& activeNode = *activeNodePtr;
-        printIndent();
-        printImpl(activeNode[w.id.input]);
-        m_ss << ";\n";
-        activeNodePtr = activeNode.getNextOrNullptr();
+    m_path.push_back(&cell);
+    printValue(cell, precedence);
+    m_path.pop_back();
+}
+
+void CellValuePrinter::printVariable(CellI& cell)
+{
+    auto* symbol = cell.has(id.symbol) ? &cell[id.symbol] : nullptr;
+    if (!symbol && cell.has(id.ast) && cell[id.ast].has(id.symbol)) symbol = &cell[id.ast][id.symbol];
+    auto& source = symbol ? *symbol : cell;
+    auto name    = source.has(id.name) ? source[id.name].label() : source.label();
+    if (!symbol && &cell.__type__() == &std.op.Var) {
+        m_ss << (name.empty() ? "<empty>" : name);
+        return;
     }
-    m_indent--;
+    m_ss << "var_" << name;
+    if (symbol) {
+        auto [it, inserted] = m_symbolIds.try_emplace(symbol, 0);
+        if (inserted) it->second = ++m_nameCounts[name];
+        if (it->second > 1) m_ss << "#" << it->second;
+    }
+}
+
+void CellValuePrinter::printFor(CellI& cell)
+{
+    m_ss << "for ";
+    printImpl(cell[id.variable]);
+    if (cell.has(id.values)) {
+        m_ss << " = ";
+        printList(cell[id.values]);
+    }
+    if (cell.has(id.container)) {
+        m_ss << " in ";
+        printImpl(cell[id.container]);
+    }
+    if (cell.has(id.statement)) {
+        m_ss << " ";
+        printBody(cell[id.statement]);
+    }
+}
+
+void CellValuePrinter::printIndent()
+{
+    m_ss << std::string(m_indent * 4, ' ');
+}
+
+void CellValuePrinter::printStatement(CellI& statement)
+{
+    m_ss << "\n";
+    printIndent();
+    printImpl(statement);
+    m_ss << ";";
+}
+
+void CellValuePrinter::printBody(CellI& statement)
+{
+    auto& type = statement.__type__();
+    if (&type == &std.ast.Block || (&type == &std.op.Block && !blockSource(statement))) {
+        printImpl(statement);
+        return;
+    }
+    m_ss << "{";
+    ++m_indent;
+    printStatement(statement);
+    --m_indent;
+    m_ss << "\n";
     printIndent();
     m_ss << "}";
 }
 
-void CellValuePrinter::printOpActivate(CellI& cell)
+void CellValuePrinter::printBlock(CellI& block)
 {
-    m_ss << "activate (";
-    printImpl(cell[w.id.cell]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpFunction(CellI& cell)
-{
-    std::stringstream iss;
-    std::stringstream oss;
-
-    std::string label;
-    if (cell.has(w.id.parameters)) {
-        int i               = 0;
-        auto printParameter = [this, &iss, &label, &i](CellI& parameter) {
-            CellI& parameterName = parameter[w.id.name];
-            CellI& parameterType = parameter[w.id.type];
-            if (&parameterName == &w.id.self) {
-                label += parameter[w.id.type].label();
-                label += "::";
-            } else {
-                if (i++ > 0) {
-                    iss << ", ";
-                }
-                iss << "p_";
-                iss << parameterName.label() << ": " << parameterType.label();
+    m_ss << "{";
+    ++m_indent;
+    int count = 0;
+    if (block.has(id.asts)) {
+        for (auto& statement : block[id.asts]) {
+            if (++count > maxItems || !m_remaining) {
+                m_ss << " ...";
+                break;
             }
-        };
-
-        CellI& parametersType = cell[w.id.parameters].__type__();
-        bool parametersIsAMap = parametersType.has(id.fullyQualifiedName);
-        if (parametersIsAMap) {
-            for (CellI& parameter : cell[w.id.parameters]) {
-                printParameter(parameter);
-            }
-        } else {
-            for (auto& parameterKV : parametersType[id.members]) {
-                auto& key           = parameterKV[id.key];
-                CellI& parameterObj = cell[id.parameters];
-                auto& parameter     = parameterObj[key];
-                printParameter(parameter);
-            }
+            printStatement(statement);
         }
-
-        for (CellI& parameterKV : cell[w.id.parameters]) {
-            CellI& parameter     = parameterKV[w.id.value];
-            CellI& parameterName = parameter[w.id.name];
-            CellI& parameterType = parameter[w.id.type];
-            if (&parameterName == &w.id.self) {
-                label += parameter[w.id.type].label();
-                label += "::";
-            } else {
-                if (i++ > 0) {
-                    iss << ", ";
-                }
-                iss << "p_";
-                iss << parameterName.label() << ": " << parameterType.label();
+    } else if (block.has(id.input)) {
+        std::unordered_set<CellI*> seen;
+        for (auto* step = &block[id.input]; step; step = step->getNextOrNullptr()) {
+            if (++count > maxItems || !m_remaining) {
+                m_ss << " ...";
+                break;
             }
+            if (!seen.insert(step).second) {
+                m_ss << " <cycle>";
+                break;
+            }
+            printStatement(step->has(id.input) ? (*step)[id.input] : *step);
         }
     }
-    bool hasReturnValue = false;
-    if (cell.has(w.id.returnType)) {
-        CellI& outType = cell[w.id.returnType];
-        hasReturnValue = true;
-        oss << " -> " << outType.label();
-    }
-    label += cell[w.id.name].label();
-
-    bool isStatic = cell.has(w.id.static_);
-    std::string staticStr = isStatic ? "static " : "";
-    std::string newLabel;
-
-    newLabel = fmt::format("fn {}{}({}){}\n", staticStr, label, iss.str(), oss.str());
-    m_ss << newLabel;
-
-    if (&cell[w.id.op].__type__() == &w.std.op.Block) {
-        printImpl(cell[w.id.op]);
-    } else {
-        m_ss << "{\n";
-        m_indent++;
-        printIndent();
-        printImpl(cell[w.id.op]);
-        m_ss << ";\n";
-        m_indent--;
-        printIndent();
-        m_ss << "}";
-    }
-}
-
-bool CellValuePrinter::isThisCallAGetter(CellI& callAst)
-{
-    if (callAst.missing(w.id.parameters)) {
-        return false;
-    }
-    CellI& selfParameter = callAst[w.id.parameters][w.id.first][w.id.value];
-    if (&selfParameter[w.id.key] != &w.id.self) {
-        return false;
-    }
-    if (&selfParameter[w.id.value].__type__() != &w.std.ast.Call) {
-        return false;
-    }
-    CellI& cellMethod = selfParameter[w.id.value][w.id.method];
-    if (&cellMethod.__type__() != &w.std.ast.PrimitiveToolName) {
-        return false;
-    }
-    if (&cellMethod[w.id.name] == &w.std.op.Get) {
-        return true;
-    }
-
-    return false;
-}
-
-void CellValuePrinter::printOpCall(CellI& cell)
-{
-    int paramNum = 0;
-    if (cell.has(w.id.ast) && cell[w.id.ast].has(w.id.parameters)) {
-        CellI& ast       = cell[w.id.ast];
-        CellI& selfParam = ast[w.id.parameters][w.id.first][w.id.value];
-        if ((&selfParam[w.id.key] == &w.id.self)) {
-            if (isThisCallAGetter(ast) && cell.label() != "New { call constructor; }") {
-                CellI& compiledSelfValue = cell[w.id.parameters][w.id.list][w.id.first][w.id.value][w.id.value];
-                printImpl(compiledSelfValue);
-            }
-            prefixByAstVariableType(selfParam[w.id.value]);
-        }
-        m_ss << ".";
-        m_ss << ast[w.id.method][w.id.value].label();
-        m_ss << "(";
-    } else {
-        if (&cell[w.id.method].__type__() == &w.std.op.ConstVar) {
-            m_ss << cell[w.id.method][w.id.value].label();
-        } else {
-            m_ss << cell[w.id.method].label();
-        }
-        m_ss << "(";
-    }
-    if (cell.has(w.id.parameters)) {
-        for (CellI& parameter : cell[w.id.parameters]) {
-            auto& paramKey   = parameter[w.id.key];
-            auto& paramValue = parameter[w.id.value];
-            if (&paramKey == &w.id.self) {
-                continue;
-            }
-            if (paramNum++ > 0) {
-                m_ss << ", ";
-            }
-            m_ss << paramKey.label();
-            m_ss << "=";
-            printImpl(paramValue);
-        }
-    }
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpDelete(CellI& cell)
-{
-    m_ss << "delete (";
-    printImpl(cell[w.id.input]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpErase(CellI& cell)
-{
-    printImpl(cell[w.id.cell]);
-    m_ss << ".erase(";
-    printImpl(cell[w.id.key]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpIf(CellI& cell)
-{
-    auto isBlock = [this, &cell](CellI& ast) -> bool {
-        if (&ast.__type__() == &w.std.op.Block) {
-            auto& astType = ast[w.id.ast].__type__();
-            if (&astType == &w.std.ast.Call || &astType == &w.std.ast.New) {
-                return false;
-            }
-            return true;
-        }
-        return false;
-    };
-    m_ss << "if ";
-    printImpl(cell[w.id.condition]);
-    m_ss << " then ";
-    if (!isBlock(cell[w.id.then])) {
+    --m_indent;
+    if (count) {
         m_ss << "\n";
-        m_indent++;
         printIndent();
     }
-    printImpl(cell[w.id.then]);
-    if (!isBlock(cell[w.id.then])) {
-        m_indent--;
-    }
-
-    if (cell.has(w.id.else_)) {
-        if (!isBlock(cell[w.id.then])) {
-            m_ss << ";\n";
-            printIndent();
-        }
-        m_ss << "else ";
-        if (!isBlock(cell[w.id.else_])) {
-            m_ss << "\n";
-            m_indent++;
-            printIndent();
-        }
-        printImpl(cell[w.id.else_]);
-        if (!isBlock(cell[w.id.else_])) {
-            m_indent--;
-        }
-    }
+    m_ss << "}";
 }
 
-void CellValuePrinter::printOpDo(CellI& cell)
+void CellValuePrinter::printCall(CellI& call)
 {
-    m_ss << "do ";
-    printImpl(cell[w.id.statement]);
-    m_ss << " (";
-    printImpl(cell[w.id.condition]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpWhile(CellI& cell)
-{
-    m_ss << "while (";
-    printImpl(cell[w.id.condition]);
-    m_ss << ") ";
-    printImpl(cell[w.id.statement]);
-}
-
-void CellValuePrinter::printOpConstVar(CellI& cell)
-{
-    if (cell.has(w.id.ast)) {
-        CellI& ast = cell[w.id.ast];
-        if (&ast.__type__() == &w.std.ast.ConstVar) {
-            m_ss << ast[w.id.value].label();
-            return;
-        }
-        if (&ast.__type__() == &w.std.ast.Var) {
-            m_ss << "var_" << ast[w.id.key].label();
-            return;
-        }
+    Arguments args(call);
+    auto* self = args.find(id.self);
+    if (self) {
+        printImpl(*self, postfix);
+        m_ss << ".";
     }
-    if (cell.has(w.id.value)) {
-        m_ss << cell[w.id.value].label();
-    } else if (!cell.label().empty()) {
-        m_ss << cell.label();
+    auto& key = call.has(id.constructor) ? id.constructor : id.method;
+    if (call.missing(key)) {
+        m_ss << "<missing>";
     } else {
-        m_ss << "<empty>";
+        auto& method = call[key];
+        auto* target = constant(method);
+        if (!target && &method.__type__() == &std.op.Function) target = &method;
+        if (target) m_ss << (target->has(id.name) ? (*target)[id.name].label() : valueLabel(*target));
+        else printImpl(method, postfix);
     }
-}
-
-void CellValuePrinter::printOpUnknownVar(CellI& cell)
-{
-    cell[id.value].label().empty() ? (m_ss << "<empty>") : (m_ss << cell[id.value].label());
-}
-
-void CellValuePrinter::printOpVar(CellI& cell)
-{
-    cell.label().empty() ? (m_ss << "<empty>") : (m_ss << cell.label());
-}
-
-void CellValuePrinter::printOpNew(CellI& cell)
-{
-    m_ss << "new ";
-    printImpl(cell[w.id.objectType]);
-}
-
-void CellValuePrinter::printOpSame(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " is ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpNotSame(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " is not ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpEqual(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " == ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpNotEqual(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " != ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpHas(CellI& cell)
-{
-    if (cell.has(w.id.ast) && prefixByAstVariableType(cell[w.id.ast])) {
-        return;
+    m_ss << "(";
+    bool first = true;
+    for (auto [key, value] : args.values) {
+        if (key == &id.self) continue;
+        if (!first) m_ss << ", ";
+        first = false;
+        m_ss << key->label() << "=";
+        printImpl(*value);
     }
-    printImpl(cell[w.id.cell]);
-    m_ss << ".has(";
-    printImpl(cell[w.id.key]);
+    if (args.truncated) m_ss << (first ? "..." : ", ...");
     m_ss << ")";
 }
 
-void CellValuePrinter::printOpMissing(CellI& cell)
+void CellValuePrinter::printSignature(CellI& function, bool qualified)
 {
-    if (cell.has(w.id.ast) && prefixByAstVariableType(cell[w.id.ast])) {
-        return;
+    Arguments params(function);
+    m_ss << "fn ";
+    if (function.has(id.static_)) m_ss << "static ";
+    if (auto* self = params.find(id.self); qualified && self && self->has(id.type)) {
+        m_ss << typeName((*self)[id.type]) << "::";
     }
-    printImpl(cell[w.id.cell]);
-    m_ss << ".missing(";
-    printImpl(cell[w.id.key]);
+    m_ss << (function.has(id.name) ? function[id.name].label() : function.label()) << "(";
+    bool first = true;
+    for (auto [key, param] : params.values) {
+        if (key == &id.self) continue;
+        if (!first) m_ss << ", ";
+        first = false;
+        m_ss << "p_" << key->label();
+        if (param->has(id.type)) m_ss << ": " << typeName((*param)[id.type]);
+    }
+    if (params.truncated) m_ss << (first ? "..." : ", ...");
     m_ss << ")";
+    if (function.has(id.returnType)) m_ss << " -> " << typeName(function[id.returnType]);
 }
 
-void CellValuePrinter::printOpSet(CellI& cell)
+void CellValuePrinter::printList(CellI& list)
 {
+    m_ss << "[";
+    int count = 0;
+    for (auto& value : list) {
+        if (count) m_ss << ", ";
+        if (++count > maxItems || !m_remaining) {
+            m_ss << "...";
+            break;
+        }
+        printImpl(value);
+    }
+    m_ss << "]";
+}
 
-    if (cell.has(w.id.ast)) {
-        CellI& astCell = cell[w.id.ast];
-        if (cell[id.cell].has(id.ast) && cell[id.key].has(id.ast) && (&cell[id.cell][id.ast].__type__() == &w.std.ast.Self) && (&cell[id.key][w.id.ast].__type__() == &w.std.ast.ConstVar)) {
-            CellI& keyAst = cell[id.key][w.id.ast];
-            m_ss << "m_" << keyAst[w.id.value].label() << " = ";
-            printImpl(cell[w.id.value]);
-            return;
-        } else if (prefixByAstVariableType(astCell)) {
-            return;
+void CellValuePrinter::printMap(CellI& map, CellI& type)
+{
+    m_ss << type.label() << "{";
+    if (map.has(id.list)) {
+        int count = 0;
+        for (auto& pair : map[id.list]) {
+            if (count) m_ss << ", ";
+            if (++count > maxItems || !m_remaining) {
+                m_ss << "...";
+                break;
+            }
+            printImpl(pair[id.key]);
+            m_ss << ": ";
+            printImpl(pair[id.value]);
         }
     }
-    if (cell.label() == "__break__") {
-        m_ss << "break";
-        return;
+    m_ss << "}";
+}
+
+void CellValuePrinter::printObject(CellI& cell)
+{
+    auto& type = cell.__type__();
+    if (!cell.label().empty()) m_ss << cell.label() << ": ";
+    m_ss << type.label() << " {";
+    if (type.has(id.members) && type[id.members].has(id.list)) {
+        bool first = true;
+        int count  = 0;
+        for (auto& entry : cell.membersList()) {
+            if (++count > maxItems || !m_remaining) {
+                m_ss << " ...";
+                break;
+            }
+            auto& key = entry[id.key];
+            if (&key == &id.__type__ || cell.missing(key)) continue;
+            m_ss << (first ? " ." : ", .") << key.label() << ": ";
+            first = false;
+            printImpl(cell[key]);
+        }
     }
-    if (cell.label() == "__continue__") {
-        m_ss << "continue";
-        return;
-    }
-    printImpl(cell[w.id.cell]);
-    m_ss << ".set(";
-    printImpl(cell[w.id.key]);
-    m_ss << ", ";
-    printImpl(cell[w.id.value]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpGet(CellI& cell)
-{
-    if (cell.has(w.id.ast) && prefixByAstVariableType(cell[w.id.ast])) {
-        return;
-    }
-    printImpl(cell[w.id.cell]);
-    m_ss << ".get(";
-    printImpl(cell[w.id.key]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpAnd(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " and ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpOr(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " or ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpNot(CellI& cell)
-{
-    m_ss << "not(";
-    printImpl(cell[w.id.input]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpAdd(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " + ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpSubtract(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " - ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpMultiply(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " * ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpDivide(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " / ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpLessThan(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " < ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpLessThanOrEqual(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " <= ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpGreaterThan(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " > ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printOpGreaterThanOrEqual(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " >= ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printAstCell(CellI& cell)
-{
-    m_ss << cell[w.id.value].label();
-}
-
-void CellValuePrinter::printAstGet(CellI& cell)
-{
-    if (&cell.__type__() == &w.std.ast.Member) {
-        m_ss << "m_" << cell[w.id.ast][w.id.key].label();
-        return;
-    }
-    if (&cell.__type__() == &w.std.ast.Self) {
-        m_ss << "self";
-        return;
-    }
-    if (&cell.__type__() == &w.std.ast.Parameter) {
-        m_ss << "p_" << cell[w.id.ast][w.id.key].label();
-        return;
-    }
-    if (&cell.__type__() == &w.std.ast.Var) {
-        m_ss << "var_" << cell[w.id.ast][w.id.key].label();
-        return;
-    }
-    printImpl(cell[w.id.cell]);
-    m_ss << ".";
-    printImpl(cell[w.id.key]);
-}
-
-void CellValuePrinter::printAstParameter(CellI& cell)
-{
-    m_ss << "p_" << cell[w.id.key].label();
-}
-
-void CellValuePrinter::printAstVar(CellI& cell)
-{
-    m_ss << "var_" << cell[w.id.name].label();
-}
-
-void CellValuePrinter::printAstMember(CellI& cell)
-{
-    m_ss << "m_" << cell[w.id.key].label();
-}
-
-void CellValuePrinter::printAstSubtract(CellI& cell)
-{
-    printImpl(cell[w.id.lhs]);
-    m_ss << " - ";
-    printImpl(cell[w.id.rhs]);
-}
-
-void CellValuePrinter::printAstReturn(CellI& cell)
-{
-    m_ss << "return";
-    if (cell.has(w.id.value)) {
-        m_ss << " ";
-        printImpl(cell[w.id.value]);
-    }
-}
-
-void CellValuePrinter::printAstSet(CellI& cell)
-{
-    if (&cell.__type__() == &w.std.ast.Member) {
-        m_ss << "m_" << cell[w.id.ast][w.id.key].label();
-        return;
-    }
-    if (&cell.__type__() == &w.std.ast.Self) {
-        m_ss << "self";
-        return;
-    }
-    if (&cell.__type__() == &w.std.ast.Parameter) {
-        m_ss << "p_" << cell[w.id.ast][w.id.key].label();
-        return;
-    }
-    if (&cell.__type__() == &w.std.ast.Var) {
-        m_ss << "var_" << cell[w.id.ast][w.id.key].label();
-        return;
-    }
-    m_ss << "set(";
-    printImpl(cell[w.id.cell]);
-    m_ss << ", ";
-    printImpl(cell[w.id.key]);
-    m_ss << ", ";
-    printImpl(cell[w.id.value]);
-    m_ss << ")";
-}
-
-void CellValuePrinter::printOpReturn(CellI& cell)
-{
-    m_ss << "return";
-    if (cell.has(w.id.result)) {
-        m_ss << " ";
-        printImpl(cell[w.id.result][w.id.value]);
-    }
-}
-
-void CellValuePrinter::printTypeName(CellI& cell)
-{
-    m_ss << cell.label();
+    m_ss << " }";
 }
 
 void CellValuePrinter::printStdStruct(CellI& cell)
 {
-    std::stringstream ss;
-    std::vector<std::string> typeAliasesStrs;
-
-    if (cell.has(id.typeAliases)) {
-        for (CellI& typeAliasKV : cell[id.typeAliases]) {
-            CellI& alias        = typeAliasKV[id.key];
-            CellI& type         = typeAliasKV[id.value];
-            typeAliasesStrs.push_back(fmt::format("    type {} = {};\n", alias.label(), type.label()));
-        }
-    }
+    m_ss << "struct " << cell.label();
     if (cell.has(id.memberOf)) {
-        ss << " : ";
-        int i = 0;
-        for (CellI& membershipTypeKV : cell[id.memberOf]) {
-            if (i++ > 0) {
-                ss << ", ";
+        int count = 0;
+        for (auto& entry : cell[id.memberOf]) {
+            if (++count > maxItems) {
+                m_ss << ", ...";
+                break;
             }
-            ss << membershipTypeKV[id.key].label();
-        }
-        ss << " ";
-    }
-    m_ss << fmt::format("struct {}{}\n", cell.label(), ss.str());
-    m_ss << "{\n";
-    for (const auto& typeAliasStr : typeAliasesStrs) {
-        m_ss << typeAliasStr;
-    }
-    if (!typeAliasesStrs.empty() && (cell.has(id.methods) || cell.has(id.members))) {
-        m_ss << "\n";
-    }
-    if (cell.has(id.members)) {
-        for (CellI& memberKV : cell[id.members]) {
-            CellI& member     = memberKV[id.value];
-            CellI& memberName = member[w.id.name];
-            CellI& memberType = member[w.id.type];
-            m_ss << fmt::format("    m_{}: {};\n", memberName.label(), memberType.label());
+            m_ss << (count == 1 ? " : " : ", ") << entry[id.key].label();
         }
     }
-    if (cell.has(id.methods)) {
-        if (cell.has(id.members)) {
-            m_ss << "\n";
-        }
-        for (CellI& methodKV : cell[id.methods]) {
-            CellI& method = methodKV[id.value];
-            m_ss << fmt::format("    {};\n", printShortMethodName(method));
+    m_ss << "\n{\n";
+    for (auto* section : { &id.typeAliases, &id.members, &id.methods }) {
+        if (cell.missing(*section)) continue;
+        int count = 0;
+        for (auto& entry : cell[*section]) {
+            if (++count > maxItems) {
+                m_ss << "    ...\n";
+                break;
+            }
+            auto& key   = entry[id.key];
+            auto& value = entry[id.value];
+            m_ss << "    ";
+            if (section == &id.typeAliases) {
+                m_ss << "type " << key.label() << " = " << value.label();
+            } else if (section == &id.members) {
+                m_ss << "m_" << key.label();
+                if (value.has(id.type)) m_ss << ": " << typeName(value[id.type]);
+            } else {
+                printSignature(value, false);
+            }
+            m_ss << ";\n";
         }
     }
     m_ss << "}\n";
 }
 
-std::string CellValuePrinter::printShortMethodName(CellI& method)
+bool CellValuePrinter::printOperation(CellI& cell, CellI& operation, int precedence)
 {
-    std::stringstream iss;
-    std::stringstream oss;
-    if (method.has(id.parameters)) {
-        int i = 0;
-        for (CellI& paramKV : method[id.parameters]) {
-            CellI& key = paramKV[id.key];
-            if (&key == &id.self) {
-                continue;
+    // Primitive AST calls name their inputs self/other. Compiled operations
+    // have dedicated operand slots. Both forms use the same formatting rules.
+    std::optional<Arguments> args;
+    if (&cell.__type__() == &std.ast.Call) args.emplace(cell);
+    auto operand = [&](CellI& slot, CellI& key) -> CellI* {
+        if (args) return args->find(key);
+        return cell.has(slot) ? &cell[slot] : nullptr;
+    };
+    auto write = [&](CellI* value, int priority = 0) {
+        if (value) printImpl(*value, priority);
+        else m_ss << "<missing>";
+    };
+
+    auto [text, priority] = infix(operation);
+    if (text) {
+        // Preserve the tree even for a right-nested subtraction or division.
+        const bool comparison = priority == 3 || priority == 4;
+        if (priority < precedence) m_ss << "(";
+        write(operand(id.lhs, id.self), priority + comparison);
+        m_ss << text;
+        write(operand(id.rhs, id.other), priority + 1);
+        if (priority < precedence) m_ss << ")";
+        return true;
+    }
+    auto& ops = std.op;
+    if (&operation == &ops.Not || &operation == &ops.Delete || &operation == &ops.Activate) {
+        m_ss << (&operation == &ops.Not ? "not(" : &operation == &ops.Delete ? "delete (" : "activate (");
+        write(operand(id.input, id.self));
+        m_ss << ")";
+        return true;
+    }
+
+    if (&operation != &ops.Get && &operation != &ops.Set && &operation != &ops.Has
+        && &operation != &ops.Missing && &operation != &ops.Erase) return false;
+
+    auto* target = operand(id.cell, id.self);
+    auto* key    = operand(id.key, id.key);
+    auto* value  = &operation == &ops.Set ? operand(id.value, id.value) : nullptr;
+    if (&operation == &ops.Set && target && key && value) {
+        auto* slot  = constant(*key);
+        auto* block = constant(*target);
+        if (slot == &id.status && block && &block->__type__() == &ops.Block) {
+            auto* status = constant(*value);
+            if (status == &id.break_ || status == &id.continue_) {
+                m_ss << (status == &id.break_ ? "break" : "continue");
+                return true;
             }
-            CellI& param = paramKV[id.value];
-            if (i++ > 0) {
-                iss << ", ";
-            }
-            iss << "p_" << param[id.name].label() << ": " << param[id.type].label();
+        }
+        auto& source = target->has(id.ast) ? (*target)[id.ast] : *target;
+        if (slot && &source.__type__() == &std.ast.Self) {
+            m_ss << "m_" << slot->label() << " = ";
+            printImpl(*value);
+            return true;
         }
     }
-    if (method.has(id.returnType)) {
-        oss << " -> " << method[id.returnType].label();
+    write(target, postfix);
+    if (&operation == &ops.Get) m_ss << ".get(";
+    else if (&operation == &ops.Set) m_ss << ".set(";
+    else if (&operation == &ops.Has) m_ss << ".has(";
+    else if (&operation == &ops.Missing) m_ss << ".missing(";
+    else m_ss << ".erase(";
+    write(key);
+    if (&operation == &ops.Set) {
+        m_ss << ", ";
+        write(value);
     }
-    return fmt::format("fn {}({}){}", method[id.name].label(), iss.str(), oss.str());
+    m_ss << ")";
+    return true;
 }
 
-void CellValuePrinter::printImpl(CellI& cell)
+void CellValuePrinter::printValue(CellI& cell, int precedence)
 {
-    if (cell.isA(w.std.Number)) {
-        m_ss << cell.label();
+    // A native trie can hold an unresolved template argument (e.g. ARC
+    // internal edges). Its list is readable without a compiled specialization.
+    if (dynamic_cast<TrieMap*>(&cell)) {
+        printMap(cell, std.TrieMap);
         return;
-    } else if (cell.isA(w.std.op.Member)) {
-        m_ss << cell[w.id.name].label() << ": " << cell[w.id.type].label();
+    }
+    auto& type = cell.__type__();
+    auto& a    = std.ast;
+    auto& ops  = std.op;
+
+    // Recover the source construct where the compiler lowered it into
+    // stack access, a slot update or an allocation block.
+    if (&type == &ops.Block) {
+        if (auto* source = blockSource(cell)) printImpl(*source);
+        else printBlock(cell);
         return;
-    } else if (cell.isA(w.std.ast.Parameter)) {
-        m_ss << cell[w.id.name].label() << ": " << cell[w.id.type].label();
+    }
+    if ((&type == &ops.Get || &type == &ops.Set || &type == &ops.Erase) && cell.has(id.ast)) {
+        auto& source = cell[id.ast];
+        auto& kind   = source.__type__();
+        if (&type == &ops.Get && (&kind == &a.Self || &kind == &a.Member || &kind == &a.Parameter || &kind == &a.Var)) {
+            printImpl(source);
+            return;
+        }
+        if ((&type == &ops.Set || &type == &ops.Erase) && &kind == &a.VarDecl) {
+            m_ss << "let ";
+            printImpl(source[id.variable]);
+            if (&type == &ops.Set && cell.has(id.value)) {
+                m_ss << " = ";
+                printImpl(cell[id.value]);
+            }
+            return;
+        }
+    }
+
+    if (&type == &a.Call) {
+        if (cell.has(id.method) && &cell[id.method].__type__() == &a.PrimitiveToolName
+            && printOperation(cell, cell[id.method][id.name], precedence)) return;
+    } else if (printOperation(cell, type, precedence)) {
         return;
-    } else if (cell.isA(w.std.List)) {
-        if (&cell.__type__()[w.id.typeAliases][w.id.index][w.id.valueType][w.id.value][w.id.value] == &w.std.Char) {
+    }
+
+    if (&type == &a.For) {
+        printFor(cell);
+    } else if (&type == &a.Block) {
+        printBlock(cell);
+    } else if (&type == &a.Call || &type == &ops.Call) {
+        printCall(cell);
+    } else if (&type == &a.Function || &type == &ops.Function) {
+        printSignature(cell, true);
+        auto& bodyKey = &type == &a.Function ? id.instructions : id.op;
+        if (cell.has(bodyKey)) {
+            m_ss << "\n";
+            printBody(cell[bodyKey]);
+        }
+    } else if (&type == &a.VarDecl) {
+        m_ss << "let ";
+        printImpl(cell[id.variable]);
+        if (cell.has(id.value)) {
+            m_ss << " = ";
+            printImpl(cell[id.value]);
+        }
+    } else if (&type == &a.Var || &type == &ops.Var) {
+        printVariable(cell);
+    } else if (&type == &a.ConstVar || &type == &ops.ConstVar || &type == &a.UnknownVar || &type == &ops.UnknownVar) {
+        m_ss << valueLabel(cell.has(id.value) ? cell[id.value] : cell);
+    } else if (&type == &a.ResolvedType || &type == &a.TypeName) {
+        m_ss << typeName(cell);
+    } else if (&type == &a.Parameter) {
+        auto& key = cell[id.key];
+        if (cell.has(id.value)) {
+            m_ss << key.label() << "=";
+            printImpl(cell[id.value]);
+        } else {
+            m_ss << "p_" << key.label();
+            if (cell.has(id.type) && (constant(cell[id.type]) || &cell[id.type].__type__() == &a.TypeName)) {
+                m_ss << ": " << typeName(cell[id.type]);
+            }
+        }
+    } else if (&type == &a.Member) {
+        m_ss << "m_" << cell[id.key].label();
+    } else if (&type == &ops.Member || &type == &ops.Parameter) {
+        m_ss << cell[id.name].label();
+        if (cell.has(id.type)) m_ss << ": " << typeName(cell[id.type]);
+    } else if (&type == &a.Self) {
+        m_ss << "self";
+    } else if (&type == &a.Break || &type == &a.Continue) {
+        m_ss << (&type == &a.Break ? "break" : "continue");
+    } else if (&type == &a.Return || &type == &ops.Return) {
+        m_ss << "return";
+        if (&type == &a.Return && cell.has(id.value)) {
+            m_ss << " ";
+            printImpl(cell[id.value]);
+        } else if (cell.has(id.result)) {
+            auto& result = cell[id.result];
+            m_ss << " ";
+            printImpl(&result.__type__() == &ops.Set ? result[id.value] : result);
+        }
+    } else if (&type == &a.If || &type == &ops.If) {
+        m_ss << "if ";
+        printImpl(cell[id.condition]);
+        m_ss << " then ";
+        printBody(cell[id.then]);
+        if (cell.has(id.else_)) {
+            m_ss << " else ";
+            printBody(cell[id.else_]);
+        }
+    } else if (&type == &a.While || &type == &ops.While) {
+        m_ss << "while (";
+        printImpl(cell[id.condition]);
+        m_ss << ") ";
+        printBody(cell[id.statement]);
+    } else if (&type == &a.Do || &type == &ops.Do) {
+        m_ss << "do ";
+        printBody(cell[id.statement]);
+        m_ss << " while (";
+        printImpl(cell[id.condition]);
+        m_ss << ")";
+    } else if (&type == &a.New || &type == &ops.New) {
+        m_ss << "new ";
+        printImpl(cell[id.objectType]);
+        if (cell.has(id.constructor)) {
+            m_ss << ".";
+            printCall(cell);
+        }
+    } else if (&type == &std.Number || &type == &std.String || &type == &std.Char || type.has(id.enum_)
+        || &cell == &id.red || &cell == &id.green || &cell == &id.blue) {
+        m_ss << valueLabel(cell);
+    } else if (&type == &std.Struct) {
+        printStdStruct(cell);
+    } else if (cell.isA(std.List)) {
+        if (type.has(id.typeAliases) && type[id.typeAliases][id.index].has(id.valueType)
+            && &type[id.typeAliases][id.index][id.valueType][id.value][id.value] == &std.Char) {
             m_ss << cell.label();
             return;
         }
-        printTypeName(cell.__type__());
-        m_ss << "[";
-        int i = 0;
-        for (CellI& value : cell) {
-            if (i++ != 0) {
-                m_ss << ", ";
-            }
-            printImpl(value);
-        }
-        m_ss << "]";
-        return;
-    } else if (cell.isA(w.std.Map)) {
-        if (!cell.has(w.id.list)) {
-            m_ss << "{}";
-            return;
-        }
-        printTypeName(cell.__type__());
-        m_ss << "{";
-        int i = 0;
-        for (CellI& memberKV : cell[w.id.index].membersList()) {
-            CellI& memberKey = memberKV[w.id.key];
-            if (i++ != 0) {
-                m_ss << ", ";
-            }
-            printImpl(memberKey);
-            m_ss << ": {";
-            printImpl(cell[w.id.index][memberKey][w.id.value][w.id.value]);
-            m_ss << "}";
-        }
-        m_ss << "}";
-        return;
-    } else if (cell.isA(std.Struct)) {
-        printStdStruct(cell);
-        return;
-    } else if (cell.__type__().has(w.id.enum_)) {
-        m_ss << cell.label();
-        return;
-    } else if (&cell == &w.id.red || &cell == &w.id.green || &cell == &w.id.blue) {
-        m_ss << cell.label();
-        return;
-    } else if (cell.isA(w.std.op.Block)) {
-        printOpBlock(cell);
-        return;
-    } else if (cell.isA(w.std.op.Activate)) {
-        printOpActivate(cell);
-        return;
-    } else if (cell.isA(w.std.op.Function)) {
-        printOpFunction(cell);
-        return;
-    } else if (cell.isA(w.std.op.Call)) {
-        printOpCall(cell);
-        return;
-    } else if (cell.isA(w.std.op.Delete)) {
-        printOpDelete(cell);
-        return;
-    } else if (cell.isA(w.std.op.Set)) {
-        printOpSet(cell);
-        return;
-    } else if (cell.isA(w.std.op.Erase)) {
-        printOpErase(cell);
-        return;
-    } else if (cell.isA(w.std.op.If)) {
-        printOpIf(cell);
-        return;
-    } else if (cell.isA(w.std.op.Do)) {
-        printOpDo(cell);
-        return;
-    } else if (cell.isA(w.std.op.While)) {
-        printOpWhile(cell);
-        return;
-    } else if (cell.isA(w.std.op.ConstVar)) {
-        printOpConstVar(cell);
-        return;
-    } else if (cell.isA(w.std.op.UnknownVar)) {
-        printOpUnknownVar(cell);
-        return;
-    } else if (cell.isA(w.std.op.Var)) {
-        printOpVar(cell);
-        return;
-    } else if (cell.isA(w.std.op.New)) {
-        printOpNew(cell);
-        return;
-    } else if (cell.isA(w.std.op.Same)) {
-        printOpSame(cell);
-        return;
-    } else if (cell.isA(w.std.op.NotSame)) {
-        printOpNotSame(cell);
-        return;
-    } else if (cell.isA(w.std.op.Equal)) {
-        printOpEqual(cell);
-        return;
-    } else if (cell.isA(w.std.op.NotEqual)) {
-        printOpNotEqual(cell);
-        return;
-    } else if (cell.isA(w.std.op.Has)) {
-        printOpHas(cell);
-        return;
-    } else if (cell.isA(w.std.op.Missing)) {
-        printOpMissing(cell);
-        return;
-    } else if (cell.isA(w.std.op.Get)) {
-        printOpGet(cell);
-        return;
-    } else if (cell.isA(w.std.op.And)) {
-        printOpAnd(cell);
-        return;
-    } else if (cell.isA(w.std.op.Or)) {
-        printOpOr(cell);
-        return;
-    } else if (cell.isA(w.std.op.Not)) {
-        printOpNot(cell);
-        return;
-    } else if (cell.isA(w.std.op.Add)) {
-        printOpAdd(cell);
-        return;
-    } else if (cell.isA(w.std.op.Subtract)) {
-        printOpSubtract(cell);
-        return;
-    } else if (cell.isA(w.std.op.Multiply)) {
-        printOpMultiply(cell);
-        return;
-    } else if (cell.isA(w.std.op.Divide)) {
-        printOpDivide(cell);
-        return;
-    } else if (cell.isA(w.std.op.LessThan)) {
-        printOpLessThan(cell);
-        return;
-    } else if (cell.isA(w.std.op.LessThanOrEqual)) {
-        printOpLessThanOrEqual(cell);
-        return;
-    } else if (cell.isA(w.std.op.GreaterThan)) {
-        printOpGreaterThan(cell);
-        return;
-    } else if (cell.isA(w.std.op.GreaterThanOrEqual)) {
-        printOpGreaterThanOrEqual(cell);
-        return;
-    } else if (cell.isA(w.std.op.Return)) {
-        printOpReturn(cell);
-        return;
-    } else if (cell.isA(w.std.ast.ConstVar)) {
-        printAstCell(cell);
-        return;
-    } else if (cell.isA(w.std.ast.Parameter)) {
-        printAstParameter(cell);
-        return;
-    } else if (cell.isA(w.std.ast.Var)) {
-        printAstVar(cell);
-        return;
-    } else if (cell.isA(w.std.ast.Member)) {
-        printAstMember(cell);
-        return;
-    } else if (cell.isA(w.std.ast.Return)) {
-        printAstReturn(cell);
-        return;
+        m_ss << type.label();
+        printList(cell);
+    } else if (cell.isA(std.Map) || cell.isA(std.TrieMap)) {
+        printMap(cell, type);
+    } else {
+        printObject(cell);
     }
-
-    if (!cell.label().empty()) {
-        m_ss << cell.label() << ": ";
-    }
-    m_ss << cell.__type__().label() << " { ";
-
-    if (cell.__type__().has(id.members)) {
-        int i = 0;
-        for (CellI& memberKV : cell.membersList()) {
-            if (i != 0) {
-                m_ss << ", ";
-            }
-            m_ss << ".";
-            printImpl(memberKV[id.value]);
-        }
-    }
-
-    m_ss << " }";
-}
-
-#if 0 // TODO
-void CellValuePrinter::visit(hybrid::Color& cell)
-{
-    m_ss << "Color(" << (int)cell.color().m_red << "," << (int)cell.color().m_green << "," << (int)cell.color().m_blue << ")";
-}
-
-void CellValuePrinter::visit(hybrid::Pixel& cell)
-{
-    m_ss << "Pixel[" << (int)cell.color().m_red << "," << (int)cell.color().m_green << "," << (int)cell.color().m_blue << "]";
-}
-
-void CellValuePrinter::visit(hybrid::Picture& cell)
-{
-    m_ss << "(Picture)" << cell.label() << "[" << cell.width() << ", " << cell.height() << "]";
-}
-#endif
-
-void CellValuePrinter::printIndent()
-{
-    for (int i = 0; i < m_indent; ++i) {
-        for (int j = 0; j < m_tabSize; ++j) {
-            m_ss << " ";
-        }
-    }
-}
-
-std::string CellValuePrinter::print(CellI& cell)
-{
-    m_indent = 0;
-    printImpl(cell);
-    return m_ss.str();
 }
 
 } // namespace cells

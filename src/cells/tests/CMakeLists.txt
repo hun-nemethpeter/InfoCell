@@ -21,6 +21,8 @@ target_include_directories(cellstestbase
 )
 
 add_executable(cellstest
+    ForControlTest.cc
+    ValuePrinterTest.cc
     LocalScopeTest.cc
     PromptScopeTest.cc
     CellTest.cc
