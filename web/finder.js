@@ -326,6 +326,7 @@ function showToolFinder(){
    <div class="tfSub">${L('Kijelölt csomópont','Selected node')}</div>
    <h3>${node.parent?esc(nameOf(node.key)):'rootNode'} <small>#${node.id}</small></h3>
    <button class="outline" data-jump="${node.id}">${icon('box',15)}TrieMapNode ${icon('arrow',15)}</button>
+   ${before?'':pinButton(node.id)}
    ${path.length?'<div class="tfSub">'+(entry?L('Regisztrált kulcs','Registered key'):L('Útvonal','Path'))+' · '+path.length+'</div><div class="tfTokens">'+rows+'</div>':''}
    ${entry?'<div class="tfSub">ToolEntry '+jump(entry,'#'+entry)+'</div><div class="tfEntry">'+props(entry,['tool','effect','builders','solver'])+'</div>':''}
    ${use?'<button class="outline" data-use="'+effect+'">'+icon('arrow',15)+L('Leírás bemenetként','Use as input')+'</button>':''}
@@ -351,7 +352,7 @@ function showToolFinder(){
   const current=state.detail?state.cell:root;
   const crumb=(id,text)=>'<button data-jump="'+id+'" title="#'+id+'" aria-current="'+(id===current)+'">'+esc(text)+'</button>';
   $('tfPath').innerHTML=(state.detail?'<button id="tfBack" aria-label="'+L('Vissza','Back')+'" '+(back.length?'':'disabled')+'>'+icon('undo',16)+'</button>':'')+
-   crumb(state.finder,'ToolFinder')+icon('chevron',13)+crumb(index,state.index)+icon('chevron',13)+crumb(root,'rootNode');
+   crumb(state.finder,'ToolFinder')+icon('chevron',13)+crumb(index,state.index)+icon('chevron',13)+crumb(root,'rootNode')+(before?'':pinButton(state.finder));
   if(state.detail){
    tree.innerHTML=detailed(state.cell);
    inspector.innerHTML=viewDetail(state.cell);

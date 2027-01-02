@@ -27,7 +27,7 @@ struct Program {
         OP(NotEqual); OP(NotSame); OP(Or); OP(Return); OP(Same); OP(Set);
         OP(Subtract); OP(While); OP(ConstVar); OP(Var);
 #undef OP
-        types.insert({{"Object",&w.std.Index},{"Index",&w.std.Index},{"Number",&w.std.Number},
+        types.insert({{"Object",&w.std.Index},{"Index",&w.std.Index},{"StdIndex",&w.std.Index},{"Number",&w.std.Number},
             {"Bool",&w.std.Boolean},{"Class",&w.std.Struct},{"Key",&w.std.String},{"String",&w.std.String},
             {"ListNode",&w.std.ListNode},{"StackFrame",&w.std.StackFrame},{"Parameters",&w.std.Map}});
     }
@@ -86,6 +86,7 @@ struct Program {
             else if (kind=="Bool") c=&w.toCellBool(n.at("num").get<bool>());
             else if (kind=="String" || kind=="Key") c=new String(w,label);
             else if (maps.contains(key)||kind=="Parameters") c=new Map(w,w.std.Cell,w.std.Cell,label);
+            else if (kind=="StdIndex") c=new Object(w,w.std.Index,w.name("constructor"),label);
             else if (kind=="Index" || kind=="Object") {
                 if (n.contains("customType")) c=new Object(w,resolve(n.at("customType")),label);
                 else c=new Index(w,label);
@@ -100,7 +101,11 @@ struct Program {
                 CellI& dest=resolve(ref);
                 CellI& name=resolve(key);
                 if (&name==&k.state || &name==&k.__type__) continue;
-                if (auto* st=dynamic_cast<Struct*>(&c)) {
+                if (n.at("kind") == "StdIndex") {
+                    // The StdLib implementation keeps data and type metadata in
+                    // separate cells. Inserting through its method updates both.
+                    static_cast<Object&>(c).method(w.name("insert"), {k.key,name}, {k.value,dest});
+                } else if (auto* st=dynamic_cast<Struct*>(&c)) {
                     if (&name!=&k.methods || !(st->m_methods=dynamic_cast<Map*>(&dest)))
                         throw std::invalid_argument("Class.methods requires a map");
                 } else {

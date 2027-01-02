@@ -18,7 +18,7 @@ function gridView(id){
  const width=Number(label(getEdge(id,'width'))),height=Number(label(getEdge(id,'height')));
  const pixels=listValues(getEdge(id,'pixels'));
  if(!width||!height||pixels.length!==width*height)return props(id,['width','height','pixels']);
- return '<div class="gridCard">'+jump(id,width+' × '+height)+'<div class="pixels" style="grid-template-columns:repeat('+width+',1fr);max-width:'+Math.min(290,width*42)+'px">'+pixels.map(p=>{
+ return '<div class="gridCard">'+jump(id,width+' × '+height)+pinButton(id)+'<div class="pixels" style="grid-template-columns:repeat('+width+',1fr);max-width:'+Math.min(290,width*42)+'px">'+pixels.map(p=>{
   const color=colorOf(p),text='('+label(getEdge(p,'x'))+', '+label(getEdge(p,'y'))+') · '+color+' · #'+p;
   return '<button style="background-color:'+colorsHex[color]+'" data-jump="'+p+'" title="'+esc(text)+'" aria-label="'+esc(text)+'"></button>'
  }).join('')+'</div></div>'
@@ -28,7 +28,7 @@ function arcBody(){
  if(!root)return '';
  const section=(k,title)=>'<h3>'+title+'</h3>'+listValues(getEdge(root,k)).map((item,i)=>
   '<div class="arcPair">'+jump(item,'#'+(i+1))+'<div class="pair">'+gridView(getEdge(item,'input'))+'<b>→</b>'+(k==='tests'&&getEdge(item,'output')?'<details class="testOutput"><summary>'+L('Megoldás','Solution')+'</summary>'+gridView(getEdge(item,'output'))+'</details>':gridView(getEdge(item,'output')))+'</div></div>').join('');
- return '<div class="browserHead">'+jump(root,arcData.id)+'<span>'+L('Bemenet → Kimenet','Input → Output')+'</span></div>'+
+ return '<div class="browserHead">'+jump(root,arcData.id)+pinButton(root)+'<span>'+L('Bemenet → Kimenet','Input → Output')+'</span></div>'+
  section('examples',L('Tanítópárok','Training pairs'))+section('tests',L('Tesztpárok','Test pairs'))
 }
 function validateGrid(a){

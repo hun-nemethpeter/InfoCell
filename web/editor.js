@@ -329,6 +329,7 @@ function expandCatalog(){
   loop:[L('While – számláló','While – Counter'),'While',L('A blokk 0-tól 3-ig növeli a számlálót.','A block increments a counter from 0 to 3.')],
   memory:[L('New és Delete','New and Delete'),'New',L('Egy blokk létrehoz, majd töröl egy objektumot.','A block allocates an object and then deletes it.')]
  });
+ define(data,'StdIndex','std::Index','layers','teal',L('A StdLib Index objektuma. A bejegyzéseket az insert metódus hozza létre a típusleírással együtt.','A StdLib Index. The insert method creates each entry and its type metadata.'));
  const first=demos.get,blank=demos.blank;
  demos={get:first,recursion:demos.recursion,call:demos.call,...demos};
  delete demos.blank;demos.blank=blank;
@@ -345,16 +346,17 @@ const acceptsValue=(n,key)=>n.kind==='Parameters'||active(n)&&(
 localizeCatalog();
 // Only built-in names are localized. Names typed by a user or imported from JSON stay untouched.
 function nodeLabel(n){
+ if(n.live)return n.label;
  if(n.sampleNames)return L(...n.sampleNames);
  if(n.sys&&n.kind==='Type')return kinds[n.typeKey].type;
  return n.label;
 }
-const title=n=>n?(nodeLabel(n)||n.id):'∅', typeName=n=>n.links[K.__type__]!==T[n.kind]&&g.nodes[n.links[K.__type__]]?title(g.nodes[n.links[K.__type__]]):kinds[n.kind].type, active=n=>kinds[n.kind].args.length>0;
+const title=n=>n?(nodeLabel(n)||n.id):'∅', typeName=n=>n.live?n.liveType:n.links[K.__type__]!==T[n.kind]&&g.nodes[n.links[K.__type__]]?title(g.nodes[n.links[K.__type__]]):kinds[n.kind].type, active=n=>kinds[n.kind].args.length>0;
 const int32=x=>Number.isInteger(x)&&x>=-2147483648&&x<=2147483647;
 const fail=msg=>{throw Error(msg)};
 const cap=s=>s[0].toUpperCase()+s.slice(1);
 const hex=i=>'0x'+i.toString(16).toUpperCase().padStart(4,'0');
-const keyNames=['__type__','cell','key','value','lhs','rhs','state','previous','input','next','parent','status','process','return','break','continue','condition','statement','then','else','result','op','stack','method','parameters','parentFunction','localVars','self','objectType','methods','ops','lastOp','currentParam'];
+const keyNames=['__type__','cell','key','value','lhs','rhs','state','previous','input','next','parent','status','process','return','break','continue','condition','statement','then','else','result','op','stack','method','parameters','parentFunction','localVars','self','objectType','methods','ops','lastOp','currentParam','hasMember','removeMember'];
 const K=Object.fromEntries(keyNames.map((s,i)=>[s,hex(i<8?16+i*8:2048+i*8)]));
 const T=Object.fromEntries(Object.keys(kinds).map((s,i)=>[s,hex(256+i*8)]));
 function graph(){
@@ -656,7 +658,8 @@ const portrait=()=>board.clientWidth<535&&board.clientHeight>board.clientWidth;
 const initialExample=({'#RecursiveCall':'recursion','#Call':'call'})[location.hash]||'get';
 let g=demo(initialExample,portrait()),selected=g.start, types=false, mode='cursor',camera={x:0,y:0,s:1},autoFit=true;
 let runtime=null,logs=[],before=null,timer=null,speed=1,undoList=[],redoList=[],drag=null,wire=null,toastTimer,tab='log';
-const current=()=>g.nodes[selected],last=()=>logs[logs.length-1],pending=()=>runtime&&!runtime.done,copy=o=>structuredClone(o);
+const displayed=id=>g.nodes[id]||session?.pins?.get(id)|| (runtime?.cursor?.id===id?runtime?.cursor:null);
+const current=()=>displayed(selected),last=()=>logs[logs.length-1],pending=()=>runtime&&!runtime.done,copy=o=>structuredClone(o);
 const W=178,H=78;
 function overview(){
  const fn=g.nodes[g.entryFn],head=fn&&target(g,fn,'stack');
@@ -677,6 +680,12 @@ function overview(){
  return {nodes,links};
 }
 function visible(){
+ const scene=editorScene();
+ if(stackView)return scene;
+ if(runtime?.cursor&&g.compact&&!types)scene.nodes.push(runtime.cursor);
+ return withPins(scene)
+}
+function editorScene(){
  if(stackView){
   const scene=stackGraph();
   if(scene)return scene;
@@ -761,7 +770,7 @@ function curve(a,b,index,count,nodes){
 }
 function short(s,len){return s.length>len?s.slice(0,len-1)+'…':s}
 function card(n,ports){
- const [c,t]=tone(n.kind),sel=n.id===selected,live=pending()&&runtime.current===n.id;
+ const [c,t]=tone(n.kind),sel=n.id===selected,live=pending()&&(runtime.current===n.id||runtime.cursor?.id===n.id);
  const edit=last()?.changed?.[0]===n.id,name=title(n),sub=n.kind==='Type'?L('Típus','Type'):typeName(n);
  const port=(x,y)=>'<g class="port" transform="translate('+x+' '+y+')"><circle class="socket" r="11" fill="transparent"/><circle class="dot" r="5.6" fill="'+c+'" stroke="white" stroke-width="2"/></g>';
  return '<g data-n="'+n.id+'" role="button" aria-label="'+esc(name+' · '+sub)+'" tabindex="0" transform="translate('+n.x+' '+n.y+')" class="node'+(sel?' selected':'')+(live?' live':'')+(edit?' edited':'')+'" style="--c:'+c+';color:'+c+'"><title>'+esc(name+' · '+sub+' · '+n.id)+'</title>'+
@@ -781,8 +790,8 @@ function paint(refit=false){
   const eq=z=>z&&z[0]===a.id&&z[1]===key;
   const on=eq(last()?.edge),changed=eq(last()?.changed);
   const c=isType?'#8597b4':changed?'#039963':tone(a.kind)[0];
-  const label=short(l.summary&&key===K.parameters?'input':title(g.nodes[key]),16),w=Math.max(44,label.length*8.6+21);
-  const desc=esc(title(a)+' — '+title(g.nodes[key])+' → '+title(b));
+  const label=short(l.summary&&key===K.parameters?'input':l.pinName||title(g.nodes[key]),16),w=Math.max(44,label.length*8.6+21);
+  const desc=esc(title(a)+' — '+(l.pinName||title(g.nodes[key]))+' → '+title(b));
   const dim=nodes.length>24&&!stackView&&a.id!==(runtime?.current||selected)&&b.id!==(runtime?.current||selected)&&!on&&!changed;
   const attr='class="link" style="--c:'+c+(dim?';opacity:.4':'')+'" data-from="'+a.id+'" data-key="'+key+'"';
   const sw=on||changed?3.5:isType?1.7:2.35;
@@ -828,6 +837,7 @@ function library(){
 function inspector(){
  const n=current(),box=$('inspector'),pos=box.scrollTop;
  $('remove').disabled=!n||n.sys||!!pending();
+ if(n?.live)return inspectPin(n,box);
  if(!n){box.innerHTML=L('<div class="emptymsg">Jelölj ki egy sejtet a gráfon, vagy adj hozzá egyet a sejtkészletből.</div>','<div class="emptymsg">Select a cell on the graph or add one from the cell library.</div>');return}
  const {kind,id}=n,d=kinds[kind],frame=runtime?.frames[id];
  const inputs=displaySlots(n);
@@ -903,14 +913,14 @@ function showCode(){
 function monitor(){
  const n=current(),entries=$('entries');
  entries.innerHTML=logs.length?logs.slice(-300).map((l,i)=>'<button data-row="'+(logs.length-Math.min(300,logs.length)+i)+'" class="rowlog '+(i===Math.min(logs.length,300)-1?'here ':'')+(l.error||l.test===false?'err':l.ok?'ok':'')+'"><code>'+String(i+1+Math.max(0,logs.length-300)).padStart(2,'0')+'</code><span class="chip">'+esc(l.name)+'</span><span>'+esc(l.text)+'</span></button>').join(''):
- '<div class="rowlog idle"><span class="readyDot"></span><span>'+(n?'<strong>'+esc(title(n))+L('</strong> aktiválásra kész. Indítsd el, vagy haladj lépésenként.','</strong> is ready. Click Activate to run it or Step to advance one step.'):L('Hozz létre vagy jelölj ki egy sejtet az aktiváláshoz.','Create or select a cell to activate it.'))+'</span></div>';
+ '<div class="rowlog idle"><span class="readyDot"></span><span>'+(n?.live?L('Élő sejt a jelenlegi Worldből.','Live cell in this World.'):n?'<strong>'+esc(title(n))+L('</strong> aktiválásra kész. Indítsd el, vagy haladj lépésenként.','</strong> is ready. Click Activate to run it or Step to advance one step.'):L('Hozz létre vagy jelölj ki egy sejtet az aktiváláshoz.','Create or select a cell to activate it.'))+'</span></div>';
  entries.scrollTop=entries.scrollHeight;
  if(tab==='code')showCode();
 }
 function controls(){
  $("exampleName").textContent=g.example==='blank'&&users(g).length?L('Saját gráf','My graph'):g.example==='recursion'?'RecursiveCall · factorial('+(g.nodes[g.argument]?.num??'?')+')':demos[g.example][0];
  $('play').innerHTML=timer?icon('pause',16)+L('Szünet','Pause'):icon('play',16)+(pending()?L('Folytatás','Resume'):L('Aktiválás','Activate'));
- $('play').disabled=$('step').disabled=(!current()&&!pending())||executing;
+ $('play').disabled=$('step').disabled=((!current()||current().live)&&!pending())||executing;
  if(timer)$('play').disabled=false;
  engineStatus();updateRunner();
  $('reset').disabled=!before;$('arrange').disabled=!users(g).length||!!pending();
@@ -920,12 +930,12 @@ function controls(){
 }
 function render(refit=false){paint(refit);inspector();monitor();controls()}
 function select(id){
- if(!g.nodes[id])return;
+ if(!displayed(id))return;
  selected=id;$('inspector').scrollTop=0;render();
 }
 function stop(){if(timer)clearTimeout(timer);timer=null}
 function clearRun(){stop();runtime=null;invalidate();logs=[];before=null}
-function snapshot(){return copy({g,selected})}
+function snapshot(){return copy({g,selected:current()?.live?g.start:selected})}
 function storeUndo(snap=snapshot()){
  undoList.push(snap);if(undoList.length>60)undoList.shift();redoList=[];
 }
@@ -1172,7 +1182,7 @@ graphEl.addEventListener('pointerdown',e=>{
   const [a,b]=[...pointers.values()];pinch={d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),s:camera.s};
   drag=null;paint();return;
  }
- const node=e.target.closest('[data-n]'),n=g.nodes[node?.dataset.n],edge=e.target.closest('[data-from]');
+ const node=e.target.closest('[data-n]'),n=displayed(node?.dataset.n),edge=e.target.closest('[data-from]');
  const d={x:e.clientX,y:e.clientY,id:e.pointerId,n,mode:'pan',camera:{...camera}};
  if(mode==='cursor'&&e.button===0){
   if(wire){d.mode='wire'}
@@ -1192,10 +1202,10 @@ graphEl.addEventListener('pointermove',e=>{
  const d=drag;if(!d||d.id!==e.pointerId)return;
  const dx=e.clientX-d.x,dy=e.clientY-d.y;
  if(!d.moved&&Math.hypot(dx,dy)<4)return;
- if(!d.moved&&d.mode==='node'&&!pending()&&!stackView)d.snap=snapshot();
+ if(!d.moved&&d.mode==='node'&&!d.n.live&&!pending()&&!stackView)d.snap=snapshot();
  d.moved=true;
  if(d.mode==='node'&&!pending()&&!stackView){
-  autoFit=false;if(g.compact&&!types){
+  autoFit=false;if(g.compact&&!types&&!d.n.live){
    const item=g.plan.find(([id])=>id===d.n.id);
    if(item){item[1]=d.planX+dx/camera.s/309;item[2]=d.planY+dy/camera.s/163}
   }else{d.n.x=d.nx+dx/camera.s;d.n.y=d.ny+dy/camera.s}
@@ -1207,8 +1217,9 @@ graphEl.addEventListener('pointermove',e=>{
  }
 });
 function edgeClick(id,key){
- const n=g.nodes[id];if(!n)return;
+ const n=displayed(id);if(!n)return;
  select(id);
+ if(n.live)return;
  if(key===K.__type__)systemInfo(g.nodes[n.links[key]]);
  else if(!pending())pick(n,key);
 }
@@ -1219,7 +1230,7 @@ function release(e){
  if(e.type==='pointercancel')return;
  if(d.mode==='wire'&&wire){
   const {n,key}=wire;endWire();
-  if(d.n)edit(()=>linkTo(n,key,d.n,needsRef(n,key,d.n)));
+  if(d.n&&!d.n.live)edit(()=>linkTo(n,key,d.n,needsRef(n,key,d.n)));
  }else if(d.mode==='node'){
   if(!d.moved){select(d.n.id);if(e.detail===2)rail('right')}
   else if(d.snap){storeUndo(d.snap);controls()}
@@ -1257,7 +1268,7 @@ function referenceNeeded(n,key,t){
  if(!acceptsValue(n,key))return false;
  if(t.kind==='Function')return true;
  if(t.kind.endsWith('Var')||active(t))return false;
- return !t.links[K.value]||['ListNode','StackFrame','Index','Parameters','Class'].includes(t.kind);
+ return !t.links[K.value]||['ListNode','StackFrame','Index','StdIndex','Parameters','Class'].includes(t.kind);
 }
 function rowField(label,inner){return '<label class="field"><span class="label">'+esc(label)+'</span>'+inner+'</label>'}
 function selectField(id,label,items,chosen,first){
@@ -1393,7 +1404,7 @@ function showStack(){
   stop();controls();
   const d=stack.find(z=>z.frame.id===btn.dataset.frame);
   const fieldsList=(obj)=>obj?fields(obj).map(k=>'<div class="fieldrow"><code>'+esc(title(g.nodes[k]))+'</code><span>'+esc(title(g.nodes[obj.links[k]])+' · '+obj.links[k])+'</span></div>').join(''):'';
-  modal('StackFrame · '+d.frame.id,'<h3>ListNode · '+d.node.id+'</h3>'+fieldsList(d.node)+'<h3>StackFrame</h3>'+fieldsList(d.frame)+'<h3>input</h3>'+fieldsList(d.inputs)+
+  modal('StackFrame · '+d.frame.id,pinButton(liveId(d.frame.id))+'<h3>ListNode · '+d.node.id+'</h3>'+fieldsList(d.node)+'<h3>StackFrame</h3>'+fieldsList(d.frame)+'<h3>input</h3>'+fieldsList(d.inputs)+
    (d.locals?'<h3>localVars</h3><p>'+frameValues(d.locals,true)+'</p>':'')+
    (d.saved?'<h3>'+L('A hívó mentett állapotai','Saved caller states')+'</h3>'+Object.entries(d.saved.frames).map(([id,f])=>'<div class="fieldrow"><span>'+esc(title(g.nodes[id]))+'</span><code>'+esc(f.state)+'</code></div>').join(''):'')+
    ('<div class="actions"><button class="outline" id="viewFrame">'+L('Keret kijelölése','Select frame')+'</button></div>'));
@@ -1435,9 +1446,14 @@ function updateRunner(){
  const fn=g.nodes[runtime?.root||g.entryFn||g.start],value=fn&&target(g,fn,'value');
  $('runEntry').hidden=!g.focus;
  $('runEntry').disabled=!!pending()||executing;
- $('runEntry').innerHTML=icon('play',13)+(recursive?'factorial':'twice');
+ $('runEntry').innerHTML=icon('play',13) +esc(recursive?'factorial':g.example==='call'?'twice':title(g.nodes[g.entryFn]));
  $('runEntry').title=L('A példa futtatása a végéig','Run the example to completion');
  $('outcome').textContent=runtime?.done&&value?'= '+title(value):'';
+ if(g.methodInput&&runtime?.root===g.entryFn){
+  const {receiver,key,initial}=g.methodInput;
+  const present=!!g.nodes[receiver]?.links[key];
+  $('outcome').textContent=title(g.nodes[key])+' · '+(present?L('jelen van','present'):initial?L('törölve','removed'):L('hiányzik','absent'))
+ }
  $('outcome').hidden=!$('outcome').textContent;
  if(tab==='stack')showStack();
 }

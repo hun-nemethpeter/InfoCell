@@ -24,7 +24,20 @@ class Studio
     std::map<std::string, std::unique_ptr<Object>> unknowns;
     std::map<std::string, Ast::Base*> sources;
     std::map<std::string, Json> results;
-    std::unique_ptr<Compiler> compiler;
+    // Use the existing method compilation stages on a private declaration.
+    // Recompiling the built-in Index would replace the methods of every user.
+    struct MethodCompiler final : Compiler {
+        using Compiler::Compiler;
+
+        Object& method(Ast::Struct& owner, Ast::Function& source)
+        {
+            m_currentStruct = &owner;
+            auto& resolved = resolveTypesInFunction(source, &owner);
+            return static_cast<Object&>(compileInstructionsInFunction(resolved));
+        }
+    };
+    std::map<Ast::Base*, Ast::Struct*> owners;
+    std::unique_ptr<MethodCompiler> compiler;
     std::vector<std::unique_ptr<Ast::Scope>> roots;
     std::set<Id> functions;
     std::set<Id> references;
@@ -34,9 +47,19 @@ class Studio
     struct Syntax {
         size_t count = 0;
         bool control = false;
+        bool method = false;
+        std::string parameter;
         bool unknown = false;
         std::set<std::string> parameters;
     };
+
+    bool validName(const std::string& name) const
+    {
+        if (name.empty() || name.size() > 128 || name.find_first_not_of(' ') == std::string::npos) return false;
+        // Reject unsupported characters before interning a string in this World.
+        for (auto it = name.begin(); it != name.end();) w.pools.chars.get(utf8::next(it, name.end()));
+        return true;
+    }
 
     // Invalid combinations must never reach the compiler's internal assertions.
     void check(const Json& node, Syntax& syntax, unsigned depth, bool direct) const
@@ -49,7 +72,19 @@ class Studio
         if (!args.is_array()) throw std::invalid_argument("Expected arguments");
         const auto n = args.size();
         bool valid = false;
-        if (primitives.contains(kind)) {
+        if (kind == "Function") {
+            syntax.control = syntax.method = true;
+            syntax.parameter = node.at("parameter").get<std::string>();
+            valid = depth == 1 && n == 1 && node.at("owner") == "Index"
+                && validName(node.at("name")) && validName(syntax.parameter)
+                && syntax.parameter != "self" && syntax.parameter != "__type__";
+        } else if (kind == "Self" || kind == "Member") {
+            valid = !direct && syntax.method && !n && (kind == "Self" || node.at("value") == "__type__");
+        } else if (kind == "Call") {
+            const auto& method = node.at("method");
+            valid = syntax.method && n == 2 && (method == "hasMember" || method == "removeMember")
+                && (direct || args[0].at("kind") == "Member");
+        } else if (primitives.contains(kind)) {
             valid = n == primitives.at(kind).fields.size();
         } else if (kind == "Block" || kind == "If" || kind == "Return" || kind == "While") {
             syntax.control = true;
@@ -66,7 +101,7 @@ class Studio
                 valid = value.is_number_unsigned() && value.get<uint64_t>() <= std::numeric_limits<Id>::max()
                     && w.registry.find(value.get<Id>());
                 if (kind == "FunctionRef") {
-                    valid = valid && direct && functions.contains(value.get<Id>());
+                    valid = direct && ((syntax.method && value == 0) || (valid && functions.contains(value.get<Id>())));
                     syntax.control = true;
                 } else {
                     valid = valid && references.contains(value.get<Id>());
@@ -74,14 +109,11 @@ class Studio
             } else if (kind == "Key" || kind == "Object" || kind == "UnknownVar" || (kind == "Parameter" && !direct)) {
                 const auto name = value.get<std::string>();
                 valid = !name.empty() && name.size() <= 128 && name.find('\0') == std::string::npos;
-                // Interning an unreadable string would break every subsequent
-                // graph snapshot, even after the rejected draft was corrected.
-                if (valid && (kind == "Key" || kind == "Parameter")) {
-                    for (auto it = name.begin(); it != name.end();) w.pools.chars.get(utf8::next(it, name.end()));
-                }
+                if (kind == "Key" || kind == "Parameter") valid = valid && validName(name);
                 if (kind == "UnknownVar") syntax.unknown = true;
                 if (kind == "Parameter") {
-                    valid = valid && name != "__type__" && name != "self";
+                    valid = valid && name != "__type__" && name != "self"
+                        && (!syntax.method || name == syntax.parameter);
                     syntax.parameters.insert(name);
                 }
             }
@@ -113,6 +145,18 @@ class Studio
     {
         const auto kind = node.at("kind").get<std::string>();
         const auto& args = node.at("args");
+        if (kind == "Function") {
+            auto& owner = *new Ast::Struct(w, "Index");
+            owner.set(k.compiledStruct, w.std.Index);
+            auto& fn = owner.addMethod(node.at("name").get<std::string>());
+            fn.addParameter(w.ast.parameterDeclaration(node.at("parameter").get<std::string>(), w.ast._(w.std.Cell)));
+            fn.set(k.instructions, ast(args[0]));
+            owners.emplace(&fn, &owner);
+            return fn;
+        }
+        if (kind == "Self") return w.ast.self();
+        if (kind == "Member") return w.ast.member(k.__type__);
+        if (kind == "Call") return w.ast.call(ast(args[0]), node.at("method").get<std::string>())(k.key, ast(args[1]));
         if (kind == "Block") {
             auto& list = *new List(w, w.std.ast.Base);
             for (const auto& arg : args) list.add(ast(arg));
@@ -137,7 +181,7 @@ class Studio
         return call;
     }
 
-    Object& op(const Json& node)
+    Object& op(const Json& node, Object* function = nullptr)
     {
         const auto kind = node.at("kind").get<std::string>();
         const auto& args = node.at("args");
@@ -146,12 +190,28 @@ class Studio
             cell.set(k.state, w.std.op.State.ready);
             return cell;
         };
+        if (kind == "Function") {
+            auto& fn = create(w.std.op.Function);
+            auto& name = w.name(node.at("name").get<std::string>());
+            fn.label("fn Index::" + name.label());
+            fn.set(k.name, name);
+            fn.set(k.op, op(args[0], &fn));
+            return fn;
+        }
+        if (kind == "Call") {
+            auto& method = w.op.const_(w.name(node.at("method").get<std::string>()));
+            auto& call = w.op.call(op(args[0], function), method);
+            call(k.key, op(args[1], function));
+            call.set(k.parentFunction, *function);
+            return call;
+        }
+        if (kind == "FunctionRef" && function) return w.op.const_(*function);
         if (kind == "Block") {
             auto& block = create(w.std.op.Block);
             Object* previous = nullptr;
             for (const auto& arg : args) {
                 auto& link = create(w.std.op.Activate);
-                link.set(k.input, op(arg));
+                link.set(k.input, op(arg, function));
                 link.set(k.parent, block);
                 if (previous) previous->set(k.next, link);
                 else block.set(k.input, link);
@@ -161,14 +221,14 @@ class Studio
         }
         if (kind == "If" || kind == "While") {
             auto& branch = kind == "If" ? create(w.std.op.If) : create(w.std.op.While);
-            branch.set(k.condition, op(args[0]));
-            branch.set(kind == "If" ? k.then : k.statement, op(args[1]));
-            if (args.size() == 3) branch.set(k.else_, op(args[2]));
+            branch.set(k.condition, op(args[0], function));
+            branch.set(kind == "If" ? k.then : k.statement, op(args[1], function));
+            if (args.size() == 3) branch.set(k.else_, op(args[2], function));
             return branch;
         }
         if (kind == "Return") {
             auto& ret = create(w.std.op.Return);
-            if (!args.empty()) ret.set(k.result, op(args[0]));
+            if (!args.empty()) ret.set(k.result, op(args[0], function));
             return ret;
         }
         if (args.empty()) {
@@ -182,7 +242,7 @@ class Studio
         const auto& primitive = primitives.at(kind);
         auto& result = create(*primitive.type);
         for (size_t i = 0; i < args.size(); ++i) {
-            auto& child = op(args[i]);
+            auto& child = op(args[i], function);
             result.set(*primitive.fields[i].member, child);
             if (&child[k.state] == &w.std.op.State.missingInput) result.set(k.state, w.std.op.State.missingInput);
         }
@@ -259,15 +319,22 @@ public:
         CellI* output = nullptr;
         if (direct) {
             output = &op(tree);
+            if (syntax.method) {
+                result["function"] = id(*output);
+                functions.insert(id(*output));
+                output = &(*output)[k.op];
+            }
         } else {
             // Both compiler entry points consume the same materialized AST.
             auto& source = sources[serialized];
             if (!source) source = &ast(tree);
             result["ast"] = id(*source);
-            if (!compiler && action != "ast") compiler = std::make_unique<Compiler>(w);
+            if (syntax.method) result["owner"] = id(*owners.at(source));
+            if (!compiler && action != "ast") compiler = std::make_unique<MethodCompiler>(w);
             if (action == "compileAsPrompt") output = &compiler->compileAsPrompt(*source);
             if (action == "compile") {
-                auto& fn = compile(*source, syntax);
+                auto& fn = syntax.method ? compiler->method(*owners.at(source), static_cast<Ast::Function&>(*source))
+                                         : compile(*source, syntax);
                 result["function"] = id(fn);
                 functions.insert(id(fn));
                 output = &fn[k.op];

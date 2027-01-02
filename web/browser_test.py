@@ -131,6 +131,18 @@ with sync_playwright() as pw:
         page.set_viewport_size({"width": 1380, "height": 900})
         print(lang, "PASS ToolFinder, Serialize, Register, Match, before/after, cell navigation", flush=True)
 
+        page.click("#finderOpen")
+        page.click("#tfLogical")
+        pinned = int(page.get_attribute("#tfInspector [data-pin]", "data-pin"))
+        page.click("#tfInspector [data-pin]")
+        assert page.evaluate("current().live") == pinned
+        assert page.is_disabled("#step")
+        page.click("#pinInspect")
+        assert int(page.get_attribute("#cellDetail [data-pin]", "data-pin")) == pinned
+        page.click("#cellDetail [data-pin]")
+        assert page.evaluate("session.pins.size===1 && !JSON.stringify(draft(g)).includes('pin-')")
+        page.click("#unpin")
+
         # Build a tree from scratch, compile the actual parameter access graph,
         # then edit a prompt in place without replacing the selected World.
         page.click("#studioOpen")
@@ -145,7 +157,7 @@ with sync_playwright() as pw:
         page.click("#stUndo")
         assert page.inner_text("#stExpr") == "0 + -12"
         page.click("#stRedo")
-        page.select_option("#stSample", "remove")
+        page.select_option("#stSample", "guard")
         assert page.is_disabled("#stPrompt") and page.is_enabled("#stCompile")
         page.click("#stCompile")
         wait()
@@ -205,6 +217,72 @@ with sync_playwright() as pw:
         page.keyboard.press("Control+z")
         page.wait_for_function("current().kind==='Get'")
         print(lang, "PASS AST / OP, editing, both compilers, ToolFinder handoff and activation", flush=True)
+
+        page.click("#studioOpen")
+        page.select_option("#stSample", "remove")
+        if lang == "hu":
+            # The sample must also be constructible from an empty draft.
+            page.click("#stNew")
+
+            def choose(path, kind):
+                page.select_option(f'[data-type="{path}"]', kind)
+
+            choose("r", "Function")
+            choose("r.0.0", "If")
+            choose("r.0.0.0", "Not")
+            choose("r.0.0.0.0", "Call")
+            choose("r.0.0.1", "Return")
+            page.click('[data-add="r.0"]')
+            choose("r.0.1", "Erase")
+            choose("r.0.1.0", "Self")
+            choose("r.0.1.1", "Parameter")
+            page.click('[data-add="r.0"]')
+            choose("r.0.2", "Call")
+            page.select_option('[data-method="r.0.2"]', "removeMember")
+            assert page.evaluate("session.studio.ast.tree") == page.evaluate("studioSamples(true).remove")
+        assert page.locator("#stTree [data-method]").count() == 2
+        page.fill('[data-signature="parameter"]', "testKey")
+        assert page.inner_text("#stExpr").count("$testKey") == 3
+        page.click("#stCompile")
+        wait()
+        assert page.get_attribute("#stOp", "aria-pressed") == "true", page.inner_text("#stMessage")
+        assert page.locator("#stTree .stSummary").count() == 6
+        assert page.inner_text("#stArgName") == "testKey"
+        page.click('#stExpr [data-statement="r.0.1"]')
+        assert page.get_attribute("#stTree .stChosen", "data-path") == "r.0.1"
+        page.click('[data-type="r.0.1"]')
+        page.fill("#stPicker input", "Set")
+        assert page.locator('#stPicker [data-choice="Set"] svg').count() == 1
+        page.click('#stPicker [data-choice="Set"]')
+        assert page.evaluate("""() => {
+            const h=document.querySelector('[data-path="r.0.1"]>.stHead');
+            const o=getComputedStyle(h.querySelector('option'));
+            return h.style.getPropertyValue('--opInk')===tone('Set')[0] && o.color!==o.backgroundColor
+        }""")
+        page.click("#stUndo")
+        page.fill("#stArg", "blue")
+        if lang == "en":
+            page.uncheck("#stPresent")
+        page.click("#stCanvas")
+        page.click("#yes")
+        page.click("#step")
+        wait()
+        assert page.evaluate("runtime.count===1 && current().kind==='Function'")
+        page.click("#nextCall")
+        wait()
+        assert page.locator(".frameCard").count() == 2
+        assert "hasMember" in page.inner_text("#stackPane")
+        page.click("#fast")
+        wait()
+        assert page.evaluate("runtime.done && !failure")
+        assert page.inner_text("#outcome") == ("blue · törölve" if lang == "hu" else "blue · absent")
+        assert page.evaluate("""() => {
+            const {receiver,key}=g.methodInput, self=g.nodes[receiver];
+            return !self.links[key] && fields(self).some(k=>title(g.nodes[k])==='other')
+        }""")
+        page.keyboard.press("Control+z")
+        page.wait_for_function("current().kind==='Get'")
+        print(lang, "PASS live pins, Index::remove, OP picker, frame step and execution", flush=True)
 
         page.click("#step")
         wait()

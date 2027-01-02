@@ -18,6 +18,12 @@ A **Sejtböngészőben** nyisd meg a két célsejtet, és hasonlítsd össze az 
 
 Nyisd meg a gráf feletti **AST / OP** szerkesztőt. A kezdő fa a `pixel.green = 5` kifejezést mutatja. Írd át a számot, majd kattints a **compileAsPrompt** gombra. Az OP fülön megjelenik az `op::Equal` sejt, amelynek `lhs` bemenete az `op::Get` sejtre mutat. A **ToolFinder** gombbal ezt a kifejezést adhatod át bemenetként.
 
-Ha a függvényparaméterek kiolvasása érdekel, az **AST** fül **Minták** listájában válaszd a **Block · If · Erase** példát, majd kattints a **compile** gombra. Nyisd ki az egyik összecsukott `Get` ágat, és kövesd a veremkereten át vezető útvonalat.
+### Az Index::remove léptetése
+
+1. Az **AST → Minták** listában válaszd az **Index::remove(key: Cell)** függvényt. Átírhatod a fejlécét és a blokk három utasítását. A `SampleASTs.svg` két metódusának mai neve `hasMember` és `removeMember`. Mindkettőt a `self.__type__` sejten hívjuk meg.
+2. Kattints a **compile** gombra. Az **OP** fülön megjelenik a lefordított függvény. Kattints egy utasításra a gráf fölött, hogy a megfelelő sejthez ugorj. Nyisd ki az egyik összecsukott `Get` ágat, és kövesd a veremkereten át vezető útvonalat. A színes fejlécre kattintva név szerint is kereshetsz műveletet.
+3. Válassz próbakulcsot, és állítsd be, hogy szerepeljen-e az Indexben. A **Főgráfra → Hozzáadás** a programhoz adja a futtatható másolatot, és új Worldöt indít. Próbáld ki a **Lépés**, a **Keretlépés** és a **Futtatás a végéig** gombokat. A meglévő kulcs az Indexből és a típusleírásból is eltűnik. Hiányzó kulcsnál a függvény azonnal visszatér. Az `other → 7` bejegyzés mindkét esetben megmarad.
+
+A **Kitűzés** gombbal a sejtböngészőből, a ToolFinderből vagy az ARC nézetből élő sejtet tehetsz a főgráfra. A tulajdonságoknál egy kulcsra vagy célra kattintva tovább követheted az éleket. A kitűzött sejtek az adott Worldben láthatók, csak olvashatók és kimaradnak a mentett programból.
 
 Következő példa → [Függvényhívás és verem](./call.md)

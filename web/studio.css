@@ -4,7 +4,7 @@
 #tfEdit{height:35px;font-size:.81rem}
 dialog:has(#studio){width:min(1330px,97vw);max-width:97vw;max-height:96dvh}
 dialog:has(#studio) .scroll{padding:0}
-#studio{height:min(1130px,calc(94dvh - 65px));display:flex;flex-direction:column;--st:#067158;--tint:#e2f6ee;--rail:#657f97;--wire:#8da2ba;--gap:36px;--card:194px;color:#213653}
+#studio{height:min(1500px,calc(94dvh - 65px));display:flex;flex-direction:column;--st:#067158;--tint:#e2f6ee;--rail:#657f97;--wire:#8da2ba;--gap:36px;--card:219px;color:#213653}
 #studio[data-mode=op]{--st:#6641aa;--tint:#f0e9ff;--rail:#438bbe}
 .stBar,.stStrip,.stTools,.stActions,.stLine,.stFoot,#stResult,#stSelection{display:flex;align-items:center;gap:8px}
 .stBar,.stStrip,.stFoot{padding:12px 18px;flex-wrap:wrap}
@@ -95,3 +95,28 @@ dialog:has(#studio) .scroll{padding:0}
  #stResult{gap:3px}
  #stMessage{font-size:.72rem}
 }
+
+/* Explicit foreground and background for native menus on light and dark desktops. */
+#studio select,#studio option,#studio optgroup{color:#1b2c47;background-color:#fff;color-scheme:light}
+#studio[data-mode=op] .stHead{background:var(--opTint);border-color:var(--opInk);color:#182a44}
+#studio[data-mode=op] .stHead svg{color:var(--opInk)}
+#studio[data-mode=op] .stHead button{border-left-color:var(--opInk)}
+#studio[data-mode=op] .stHead label:hover,#studio[data-mode=op] .stHead button:hover{background:#ffffff80}
+#stBindings:not([hidden]){display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:#f5f8fe;padding:8px 18px;font-size:.83rem;border-top:1px solid var(--line)}
+#stBindings label{display:flex;align-items:center;gap:7px}
+#stArg{width:125px;height:31px}
+#stPresent{width:16px;height:16px}
+#stData{overflow-wrap:anywhere;font:600 .85rem var(--mono);color:#096952}
+#stPicker{position:fixed;inset:auto;margin:0;padding:7px;width:min(254px,95vw);background:white;color:#1b2c47;border:1px solid #c1cfe0;border-radius:12px;box-shadow:0 12px 35px #0e254737;overflow:hidden}
+#stPicker input{width:100%;margin-bottom:5px;height:35px}
+#stPicker>div{max-height:min(350px,48vh);overflow-y:auto}
+#stPicker button{display:flex;justify-content:flex-start;gap:9px;color:#213653;width:100%;height:37px;font:600 .88rem var(--mono)}
+#stPicker button:is(:hover,:focus-visible,[aria-pressed=true]){background:#edf4ff;color:#174eae}
+.stValue>b{padding:0 7px;font:600 .78rem var(--mono);color:#294669}
+.pinCell{font-size:.8rem;margin:4px 6px 4px 0}
+#inspector .memberList{padding:0 12px}
+.frameCard strong{overflow-wrap:anywhere;white-space:normal}
+#stExpr button{font:inherit;font-size:.79rem;letter-spacing:-.3px;height:30px;gap:6px;padding:4px 8px;color:#213653;background:var(--opTint);vertical-align:middle}
+#stExpr button svg{color:var(--opInk)}
+#stExpr button:hover{box-shadow:inset 0 0 0 1px var(--opInk)}
+.stHead{scroll-margin:10px}

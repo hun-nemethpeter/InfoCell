@@ -53,7 +53,7 @@ function stabilityText(r){
 function viewDetail(id){
  if(!ptr(id))return '';
  const address=readGraph().graph[ptr(id)].toString(16).toUpperCase(),type=typeOf(id);
- return '<div class="entity"><small>#'+id+' · WASM 0x'+address+'</small><h2>'+esc(nameOf(id))+'</h2>'+jump(type,label(type)||L('Névtelen típus','Unnamed type'))+
+ return '<div class="entity">'+pinButton(id)+'<small>#'+id+' · WASM 0x'+address+'</small><h2>'+esc(nameOf(id))+'</h2>'+jump(type,label(type)||L('Névtelen típus','Unnamed type'))+
  '</div><div class="previewBox">'+typeView(id)+'</div><h3>'+L('Kulcs és célsejt','Key and target cell')+'</h3>'+
  '<div class="memberList">'+[[readGraph().typeKey,type],...edgesOf(id)].map(([k,v])=>'<div>'+jump(k)+'<span>→</span>'+jump(v)+'</div>').join('')+'</div>'
 }

@@ -13,6 +13,7 @@ function engineStatus(){
  $('arcOpen').disabled=!!pending()||executing;
 }
 function initEngine(){
+ installPinning();
  $('studioOpen').onclick=()=>openStudio();
  $('finderOpen').onclick=openToolFinder;
  $('browse').onclick=()=>openExplorer(selected);
@@ -20,6 +21,7 @@ function initEngine(){
  engineStatus();warm();
 }
 function invalidate(){
+ if(session?.pins?.has(selected))selected=g.start;
  stop();clearTimeout(warmTimer);generation++;worker?.terminate();worker=null;
  for(const job of waiting.values())job.resolve(null);
  waiting.clear();initializing=null;session=null;failure='';queueRoot=null;executing=false;
@@ -61,7 +63,12 @@ async function ready(){
     for(const [id,rid] of Object.entries(result.aliases))session.reverse.set(rid,id);
    }
    if(result.graph&&session.finderUI)delete session.finderUI.comparison;
-   Object.assign(session,result);job.resolve(result)
+   Object.assign(session,result);
+   if(result.graph&&session.pins)for(const [id,n] of session.pins){
+    if(ptr(n.live))Object.assign(n,liveCard(n.live,id,n.x,n.y));
+    else session.pins.delete(id)
+   }
+   job.resolve(result)
   }
   engineStatus()
  };
@@ -107,7 +114,7 @@ function listValues(id,max=1000){
  return out
 }
 function liveId(id){
- return session.aliases[id]||session.extra.get(id)||session.keys[g.nodes[id]?.label]||session.types[g.nodes[id]?.typeKey]
+ return displayed(id)?.live||session.aliases[id]||session.extra.get(id)||session.keys[g.nodes[id]?.label]||session.types[g.nodes[id]?.typeKey]
 }
 function project(run){
  const {reverse,extra,aliases,keys}=session;
@@ -162,14 +169,19 @@ function project(run){
    const saved=listValues(links.get(keys.ops));
    if(saved.length)calls.push({frame:n.id,recursive:true,frames:Object.fromEntries(saved.filter(op=>getEdge(op,'state')===keys.state).map(op=>[reverse.get(getEdge(op,'op'))||op,{state:nameOf(getEdge(op,'value'))}]))})
   }
-  if(['Object','Index'].includes(n.kind)&&!label(typeOf(rid)).startsWith('Map')){
+  if(['Object','Index','StdIndex'].includes(n.kind)&&!label(typeOf(rid)).startsWith('Map')){
    for(const k of fields(n))if(!links.has(liveId(k))){delete n.links[k];changed.push([n.id,k])}
    for(const [k,v] of links)if(reverse.has(k))update(reverse.get(k),v)
   }
  }
  for(const [id,rid] of Object.entries(aliases))sync(g.nodes[id],rid);
  for(const [id,rid] of extra)sync(g.nodes[id],rid);
- runtime={...run,root,current:reverse.get(run.current)||root,fn:reverse.get(run.fn),frames,calls};
+ const activeId=reverse.get(run.current);
+ let cursor;
+ if(g.methodInput&&!run.done&&ptr(run.current)&&!g.focus?.includes(activeId)){
+  cursor=liveCard(run.current,'active-'+run.current,4*309,4*163);
+ }
+ runtime={...run,root,current:activeId||cursor?.id||root,fn:reverse.get(run.fn),frames,calls,cursor};
  for(const [id,to,state,value,frame] of run.events){
   const node=reverse.get(id),n=g.nodes[node],dest=reverse.get(to),phaseName=state.split('::').pop();
   const edge=n&&Object.keys(n.links).find(k=>n.links[k]===dest);
@@ -192,7 +204,7 @@ function project(run){
  $('speak').textContent=last()?.text||''
 }
 async function tick(both=false,steps=1,frame=false){
- if(executing||!pending()&&!current())return;
+ if(executing||!pending()&&(!current()||current().live))return;
  const stamp=generation;
  if(!pending()){
   before=snapshot();logs=[];runtime=null;queueRoot=both?g.second:null
@@ -233,12 +245,12 @@ async function tick(both=false,steps=1,frame=false){
 }
 function autoplay(both=false){
  if(timer){stop();controls();return}
- if(!current()&&!pending()||executing)return;
+ if((!current()||current().live)&&!pending()||executing)return;
  endWire();rail();timer=-1;tick(both)
 }
 function runTogether(){if(!pending()&&g.nodes[g.start]&&g.nodes[g.second]){selected=g.start;autoplay(true)}}
 function runFast(frameStep=false){
- if(!current()&&!pending()||executing)return;
+ if((!current()||current().live)&&!pending()||executing)return;
  stop();endWire();rail();
  if(frameStep){if(!pending()&&g.focus)selected=g.start;setTab('stack')}
  return tick(false,20000,frameStep)

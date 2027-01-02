@@ -6,9 +6,12 @@ const moduleFactory=require(path.resolve(process.argv[2],'infocell.js'));
 const read=name=>fs.readFileSync(path.join(__dirname,name),'utf8');
 // Use the editor's actual sample graphs, without a DOM.
 const editor=read('editor.js');
+const bridge=read('bridge.js');
 const samples=Function("const L=(hu,en)=>en;"+
  editor.slice(editor.indexOf('const kinds='),editor.indexOf('const $=id=>')).replace('@@LINES@@','{}')+
- read('model.js')+'\nreturn {draft,demo,demos,K}')();
+ read('model.js')+read('studio.js')+read('transfer.js')+
+ 'let session,graphView;'+bridge.slice(bridge.indexOf('function readGraph'),bridge.indexOf('function liveId'))+
+ '\nreturn {draft,demo,demos,K,studioSamples,studioProgram,project:(state,id)=>{session=state;return studioProjection(id)}}')();
 function program(example) {
  const g=samples.demo(example);
  return {...samples.draft(g),start:g.start,steps:20000}
@@ -191,6 +194,51 @@ async function run(){
  const studioMatch=operation('match',compiled.op,'knowledge');
  assert.equal(graph(studioMatch).edge(output(studioMatch)[0],'effect'),green5);
  console.log('PASS · AST / OP, compile, compileAsPrompt, shared literals, controls and validation');
+ const method=samples.studioSamples(true).remove;
+ reject('compile',node('Self'));
+ reject('compile',leaf('Member','__type__'));
+ reject('compileAsPrompt',method);
+ reject('compile',{...method,parameter:'wrongKey'});
+ reject('compile',{...method,args:[{...method.args[0].args[2],method:'missing'}]});
+ const declaration=create('ast',method),compiledMethod=create('compile',method);
+ assert.equal(declaration.ast,compiledMethod.ast);
+ const directMethod=create('op',samples.studioSamples(false).remove);
+ const state=send({stability:true});
+ const {edge:member,label:name}=graph(state);
+ for(const fn of [compiledMethod,directMethod]){
+  assert.equal(member(fn.function,'op'),fn.op);
+  const first=member(fn.op,'input');
+  const check=member(member(member(first,'input'),'condition'),'input');
+  const remove=member(member(member(first,'next'),'next'),'input');
+  for(const [call,methodName] of [[check,'hasMember'],[remove,'removeMember']]){
+   assert.equal(name(member(member(call,'method'),'value')),methodName);
+   assert.equal(member(call,'parentFunction'),fn.function)
+  }
+ }
+ const projected=samples.project({...editor,...state,graph:e.snapshot()},compiledMethod.function);
+ assert.equal(projected.name,'remove');assert.equal(projected.parameter,'key');
+ assert.deepEqual(projected.args[0].args.map(op=>op.kind),['If','Erase','Call']);
+ let shortPath;
+ for(const present of [false,true]){
+  const g=samples.studioProgram(samples.demo('blank'),projected,editor.studioTypes,new Map(),{present});
+  const first=send({...samples.draft(g),start:g.start,steps:1,stability:true});
+  const self=first.aliases[g.methodInput.receiver],key=first.aliases[g.methodInput.key];
+  const initial=graph(first);
+  assert.equal(Boolean(initial.edge(self,'green')),present);
+  assert.equal(initial.edge(initial.edge(initial.edge(initial.edge(first.run.root,'stack'),'value'),'input'),'key'),key);
+  const result=send({steps:20000,stability:true});
+  const {edge,label}=graph(result);
+  assert(result.run.done);
+  assert.equal(edge(self,'green'),0);
+  assert.equal(label(edge(self,'other')),'7');
+  const snapshot=e.snapshot(),type=snapshot[snapshot[self]+1];
+  const members=edge(edge(type,'members'),'index');
+  assert(members&&edge(members,'other'));
+  assert.equal(edge(members,'green'),0);
+  if(!present)shortPath=result.run;
+  else assert(result.run.count>shortPath.count&&result.run.peak>shortPath.peak);
+  console.log('PASS · Index::remove',present?'erase':'early return',result.run.count)
+ }
  for(const key of Object.keys(samples.demos).filter(k=>k!=='blank')){
   const cmd=program(key);
   if(key==='recursion'){cmd.frame=true;cmd.stability=true}

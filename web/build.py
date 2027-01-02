@@ -16,7 +16,7 @@ assert len(ops)>=30
 code={m.group(1):m[0] for m in ops}
 lines={m.group(1):1+source.count('\n',0,m.start()) for m in ops}
 js=read('editor.js').replace('@@CPP@@',json.dumps(code)).replace('@@LINES@@',json.dumps(lines))
-js=js.replace('@@BRIDGE@@','\n'.join(read(f) for f in ['model.js','bridge.js','views.js','studio.js','finder.js','arc.js']))
+js=js.replace('@@BRIDGE@@','\n'.join(read(f) for f in ['model.js','bridge.js','views.js','transfer.js','studio.js','finder.js','arc.js']))
 js=js.replace('@@WORKER@@',json.dumps(worker)).replace('</script','<\\/script')
 for lang in ['hu','en']:
     page=read(lang+'.html').replace('@@STYLE@@',read('views.css')+'\n'+read('finder.css')+'\n'+read('studio.css')).replace('@@JS@@',js)

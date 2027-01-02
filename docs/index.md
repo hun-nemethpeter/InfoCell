@@ -18,6 +18,12 @@ Open both targets in the **Cell browser** and compare their IDs. Use the circula
 
 Open **AST / OP** above the graph. The initial tree represents `pixel.green = 5`. Change the number, then click **compileAsPrompt**. The OP tab shows the compiled `op::Equal`. Its `lhs` input leads to `op::Get`. Select **ToolFinder** to use this expression as input.
 
-To see how a function reads its parameters, return to **AST**, choose **Block · If · Erase** in **Examples**, then click **compile**. Expand a folded `Get` to follow the path through the stack frame.
+### Step through Index::remove
+
+1. In **AST → Examples**, choose **Index::remove(key: Cell)**. Edit the signature or the three statements in the block. The current standard library calls the operations from `SampleASTs.svg` `hasMember` and `removeMember`. The receiver is `self.__type__`.
+2. Click **compile**. The **OP** tab shows the compiled function. Select a statement above the graph to jump to its cell. Expand a folded `Get` to follow the path through the stack frame. Click a colored header to search for another operation by name.
+3. Choose a test key and whether it exists. Click **To program → Append**. The editor adds an executable copy and starts a new World. Click **Step**, **Frame step** or **Run to end**. An existing key disappears from both the index and its type. A missing key triggers the early return. The `other → 7` entry remains in both cases.
+
+Use **Pin cell** in the cell browser, ToolFinder or ARC view to inspect a live cell on the main graph. Click a key or target in Properties to follow an edge. Pins last for the current World. They are read-only and stay out of saved programs.
 
 Next → [Function calls and the stack](./call.md)
