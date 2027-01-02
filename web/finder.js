@@ -66,9 +66,27 @@ function showToolFinder(){
     </div>
    </div>
    <div id="tfIndexes"></div>
+   <div id="tfOps">
+    <div class="tfSource">
+     <label for="tfInput">${L('Bemenet','Input')}</label>
+     <select id="tfInput"></select>
+     <button id="tfInputCell" class="outline" aria-label="${L('Bemeneti sejt','Input cell')}">${icon('box',16)}</button>
+    </div>
+    <div class="tfCommands">
+     <button id="tfSerialize" class="outline" data-action="serialize">Serialize</button>
+     <button id="tfRegister" class="primary" data-action="register">Register</button>
+     <button id="tfMatch" class="outline" data-action="match">Match</button>
+    </div>
+    <div class="tfModes" id="tfWhen">
+     <button id="tfBefore">${L('Előtte','Before')}</button>
+     <button id="tfAfter">${L('Utána','After')}</button>
+    </div>
+    <small id="tfHint"></small>
+   </div>
    <div class="tfWorkspace">
     <div class="tfLeft">
      <div id="tfPath"></div>
+     <div id="tfResult" role="status" hidden></div>
      <div id="tfCanvas" tabindex="0" role="region" aria-label="${L('ToolFinder gráf','ToolFinder graph')}">
       <div id="tfTree"></div>
      </div>
@@ -88,6 +106,143 @@ function showToolFinder(){
  const panel=$('finderPanel'),tree=$('tfTree'),canvas=$('tfCanvas'),inspector=$('tfInspector');
  const back=[];
  let trie,root,index,folded,scale=1;
+ // Inputs stay in the same World as the target, including descriptions that
+ // belong to a library other than the selected finder.
+ const input=$('tfInput'),resultBar=$('tfResult');
+ let before=false,marked=new Set(),busy=false;
+ state.inputs??={};
+ const currentInput=()=>session.finderInputs.find(item=>item.id===+input.value&&(!item.tool||item.source===state.index));
+ const draw=fn=>withGraph(before?state.comparison.before:session,fn);
+ function populateInputs(){
+  const kind=state.index;
+  input.replaceChildren();
+  const inputs=session.finderInputs;
+  function group(title,items){
+   if(!items.length)return;
+   const el=document.createElement('optgroup');
+   el.label=title;
+   for(const item of items){
+    const text=item.tool?nameOf(item.tool)+' · '+nameOf(typeOf(item.id)):nameOf(item.id);
+    el.append(new Option(text+'  #'+item.id,item.id))
+   }
+   input.append(el)
+  }
+  group(L('Eszközleírások','Tool descriptions'),inputs.filter(i=>i.source===kind));
+  group(L('Példák','Examples'),inputs.filter(i=>i.source==='sample'&&(kind!=='solvers'||i.equation)));
+  if(kind!=='solvers')group(L('Szerkesztett program','Editor program'),inputs.filter(i=>i.source==='editor'));
+  const preferred=kind==='consequences'?'op::Set':'op::Get';
+  const fallback=inputs.find(i=>i.source===kind&&nameOf(i.tool)===preferred);
+  const id=state.inputs[kind]||fallback?.id;
+  if(id&&input.querySelector('option[value="'+id+'"]'))input.value=id;
+  updateActions()
+ }
+ function updateActions(){
+  const item=currentInput(),solver=state.index==='solvers',fact=state.index==='knowledge';
+  const noTool=!item?.tool&&!solver&&!fact;
+  const empty=solver&&sizeOf(getEdge(state.finder,'tools'))==='0';
+  $('tfInputCell').dataset.jump=input.value;
+  $('tfInputCell').title=L('Bemeneti sejt','Input cell')+' #'+input.value;
+  $('tfSerialize').disabled=$('tfMatch').disabled=before||!item;
+  $('tfRegister').disabled=before||!item||noTool||empty;
+  $('tfBefore').disabled=$('tfAfter').disabled=!state.comparison;
+  $('tfBefore').setAttribute('aria-pressed',before);
+  $('tfAfter').setAttribute('aria-pressed',!!state.comparison&&!before);
+  input.disabled=before;
+  const hint=before?L('Az előző állapotot látod. Az Utána gombbal térhetsz vissza.','Viewing the previous state. Select After to return.') :
+   empty?L('Előbb regisztrálj eszközöket a Következmények vagy az Önépítők fülön.','Register tools under Consequences or Self-builders first.') :
+   solver?L('A Register a felvett eszközökből állítja elő a megoldókat. A Match a kiválasztott egyenletet keresi.','Register derives solvers from the registered tools. Match looks up the selected equation.') :
+   fact?L('A Register a kiválasztott állítást a Tudás indexbe írja.','Register adds the selected statement to Knowledge.') :
+   noTool?L('Regisztráláshoz válassz eszközleírást. Az állításokat a Tudás fülön veheted fel.','Select a tool description to register it. Use Knowledge to register statements.') :
+   L('A Register az eszköz összes következményét és önépítőjét felveszi.','Register adds all consequences and self-builders of the tool.');
+  $('tfHint').textContent=hint;
+  $('tfRegister').title=hint
+ }
+ function report(){
+  marked.clear();
+  resultBar.hidden=!state.comparison;
+  if(!state.comparison){resultBar.replaceChildren();return}
+  const {result:r,before:old}=state.comparison;
+  const action={serialize:'Serialize',register:'Register',match:'Match'}[r.action];
+  const prefix='<b>'+action+'</b>'+jump(r.input,L('Bemenet','Input'));
+  if(before){
+   resultBar.innerHTML=prefix+'<span>'+L('Művelet előtt','Before operation')+'</span>';
+   return
+  }
+  const values=r.list?listValues(r.list):[];
+  let info='',items='';
+  if(r.action==='serialize'){
+   info=jump(r.list,L('Kulcs','Key')+' · '+values.length);
+   items=values.map(id=>'<button data-jump="'+id+'" title="#'+id+'">'+esc(nameOf(id))+'</button>').join('');
+  }else{
+   const matches=new Set(values);
+   const added=n=>n.entry>=old.graph[0]||!old.graph[n.entry];
+   const nodes=Array.from(trie.values()).filter(n=>{
+    if(!n.entry)return false;
+    if(r.action==='match')return matches.has(n.entry);
+    return added(n)||getEdge(n.entry,'effect')===r.input||(r.tool&&getEdge(n.entry,'tool')===r.tool)
+   });
+   if(r.action==='register'){
+    const oldSize=withGraph(old,()=>sizeOf(index));
+    info=(r.tool?jump(r.tool):'')+'<strong>'+oldSize+' → '+sizeOf(index)+'</strong>';
+    if(!nodes.some(added))info+='<span>'+L('Nincs új bejegyzés','No new entries')+'</span>'
+   }else{
+    info=jump(r.list,L('Találatok','Matches')+' · '+values.length);
+    if(!values.length)info+='<strong>'+L('Nincs találat','No match')+'</strong>';
+    else if(r.index!==state.index)info+=esc(r.index)
+   }
+   for(const node of nodes){
+    marked.add(node.id);
+    for(const n of pathOf(node))folded.delete(n.parent.id);
+    const tool=getEdge(node.entry,'tool'),effect=getEdge(node.entry,'effect');
+    const text=tool?nameOf(tool):label(effect)||'ToolEntry';
+    items+='<button data-hit="'+node.id+'" title="ToolEntry #'+node.entry+'">'+esc(text)+' <small>#'+node.entry+'</small></button>'
+   }
+  }
+  resultBar.innerHTML=prefix+icon('arrow',15)+info+'<div class="tfFlow">'+items+'</div>';
+  resultBar.scrollTop=resultBar.scrollLeft=0
+ }
+ function present(earlier){
+  before=earlier;
+  draw(()=>{
+   selectIndex(state.index);
+   const id=marked.values().next().value;
+   if(id){
+    state.node=state.cell=id;
+    render()
+   }
+  })
+ }
+ function resetComparison(){
+  before=false;
+  delete state.comparison;
+  marked.clear()
+ }
+ function lock(value){
+  busy=value;
+  panel.inert=value;
+  panel.setAttribute('aria-busy',value)
+ }
+ async function operate(action){
+  if(busy||before)return;
+  const finder={finder:state.finder,index:state.index,action,input:+input.value};
+  const {graph,labels,typeKey}=session;
+  lock(true);
+  resultBar.hidden=false;
+  resultBar.textContent=L('Művelet és gráffrissítés…','Running and refreshing graph…');
+  try{
+   const r=await request({finder});
+   if(!r)return;
+   state.comparison={before:{graph,labels,typeKey},result:r.finderResult};
+   if(panel.isConnected&&dlg.open)present(false)
+  }catch(err){
+   resultBar.textContent=L('Sikertelen művelet. ','Operation failed. ')+err.message
+  }finally{lock(false)}
+ }
+ input.onchange=()=>{
+  state.inputs[state.index]=+input.value;
+  resetComparison();
+  updateActions();report();render(false)
+ };
  function instances(){
   $('tfInstance').replaceChildren(...Array.from(live,([id,name])=>new Option(name+'  ·  #'+id,id)));
   $('tfInstance').value=state.finder
@@ -109,7 +264,7 @@ function showToolFinder(){
   if(!keep||!ptr(state.cell))state.cell=root;
   $('tfIndexes').innerHTML=finderIndexes.map((name,i)=>`<button data-index="${name}" title="${name}" aria-pressed="${key===name}">${indexes[i]}<b>${esc(sizeOf(getEdge(state.finder,name)))}</b></button>`).join('')+
    '<div class="spacer"></div><button id="tfTools" data-jump="'+getEdge(state.finder,'tools')+'">'+icon('layers',15)+L('Eszközök','Tools')+' <b>'+esc(sizeOf(getEdge(state.finder,'tools')))+'</b></button>';
-  render()
+  populateInputs();report();render()
  }
  function pathOf(node){
   const result=[];
@@ -134,7 +289,7 @@ function showToolFinder(){
   const sub=node.entry?'→ '+(tool?nameOf(tool):'ToolEntry #'+node.entry):
    '#'+node.id+'  ·  '+count+L(' ág',count===1?' branch':' branches');
   const toggle=closed?L('Kibontás','Expand'):L('Összecsukás','Collapse');
-  const card=`<div class="tfCard ${style}${trail.has(node.id)?' onPath':''}${node.id===state.node?' chosen':''}">
+  const card=`<div class="tfCard ${style}${marked.has(node.id)?' marked':''}${trail.has(node.id)?' onPath':''}${node.id===state.node?' chosen':''}">
     <button data-node="${node.id}" title="${esc(text)} · #${node.id}">
      <strong>${esc(text)}</strong><small>${esc(sub)}</small>
     </button>
@@ -144,7 +299,7 @@ function showToolFinder(){
  }
  function cellCard(id,edge,style=''){
   const type=label(typeOf(id))||'Index',name=label(id)||type;
-  return `<div class="tfCard raw ${style}"><button data-jump="${id}" title="${esc(name)} · #${id}">
+  return `<div class="tfCard raw ${style}${marked.has(id)?' marked':''}"><button data-jump="${id}" title="${esc(name)} · #${id}">
    <span>${esc(edge)}</span><strong>${esc(name)}</strong><small>#${id}${type===name?'':' · '+esc(type)}</small>
   </button></div>`
  }
@@ -162,7 +317,8 @@ function showToolFinder(){
   return branch(cellCard(id,L('Kijelölt sejt','Selected cell'),'chosen'),links)
  }
  function showSelection(node,trail){
-  const path=pathOf(node),entry=node.entry;
+  const path=pathOf(node),entry=node.entry,effect=getEdge(entry,'effect');
+  const use=!before&&effect&&input.querySelector('option[value="'+effect+'"]');
   const rows=path.map(n=>'<button data-node="'+n.id+'" title="#'+n.key+' → TrieMapNode #'+n.id+'">'+esc(nameOf(n.key))+'</button>').join('');
   inspector.innerHTML=`
    <div class="tfSub">${L('Kijelölt csomópont','Selected node')}</div>
@@ -170,6 +326,7 @@ function showToolFinder(){
    <button class="outline" data-jump="${node.id}">${icon('box',15)}TrieMapNode ${icon('arrow',15)}</button>
    ${path.length?'<div class="tfSub">'+(entry?L('Regisztrált kulcs','Registered key'):L('Útvonal','Path'))+' · '+path.length+'</div><div class="tfTokens">'+rows+'</div>':''}
    ${entry?'<div class="tfSub">ToolEntry '+jump(entry,'#'+entry)+'</div><div class="tfEntry">'+props(entry,['tool','effect','builders','solver'])+'</div>':''}
+   ${use?'<button class="outline" data-use="'+effect+'">'+icon('arrow',15)+L('Leírás bemenetként','Use as input')+'</button>':''}
    <div class="tfSub">${L('Közvetlen ágak','Child branches')} · ${node.children.length}</div>
    ${node.children.map(n=>'<button class="tfChild" data-node="'+n.id+'">'+icon('arrow',15)+'<span>'+esc(nameOf(n.key))+'</span><small>#'+n.id+'</small></button>').join('')}
    ${!node.parent&&!node.children.length&&!entry?'<p>'+L('Az üres indexnek csak gyökércsomópontja van.','This empty index contains only its root node.')+'</p>':''}`;
@@ -208,9 +365,11 @@ function showToolFinder(){
   inspector.scrollTop=0;
   if(reset){
    zoom(1);
-   const selected=tree.querySelector('.chosen');
-   canvas.scrollTop=0;canvas.scrollLeft=0;
-   selected?.scrollIntoView({block:'center',inline:'nearest'})
+   // Scroll only the graph, keeping the controls in place on a narrow screen.
+   const selected=tree.querySelector('.chosen').getBoundingClientRect();
+   const box=canvas.getBoundingClientRect();
+   canvas.scrollTop+=selected.top-box.top+(selected.height-box.height)/2;
+   canvas.scrollLeft+=selected.left-box.left+(selected.width-box.width)/2
   }
  }
  function focus(id){
@@ -224,11 +383,20 @@ function showToolFinder(){
   if(trie.has(id))state.node=id;
   render()
  }
- panel.onclick=e=>{
+ panel.onclick=e=>draw(()=>{
   const b=e.target.closest('button');
-  if(!b)return;
+  if(!b||busy)return;
   const d=b.dataset;
-  if(d.index)selectIndex(d.index);
+  if(d.action)operate(d.action);
+  else if(b.id==='tfBefore'||b.id==='tfAfter')present(b.id==='tfBefore');
+  else if(d.use){
+   input.value=d.use;
+   input.onchange()
+  }else if(d.hit){
+   state.node=state.cell=+d.hit;
+   render()
+  }
+  else if(d.index)selectIndex(d.index);
   else if(d.jump)focus(+d.jump);
   else if(d.node){
    state.node=+d.node;
@@ -256,21 +424,21 @@ function showToolFinder(){
   else if(b.id==='tfPlus')zoom(scale+.1);
   else if(b.id==='tfScale')zoom(1);
   else if(b.id==='tfFit')fit()
- };
- $('tfInstance').onchange=e=>{state.finder=+e.target.value;selectIndex(state.index)};
- $('tfNew').onclick=async e=>{
-  const button=e.currentTarget;
-  button.disabled=true;
+ });
+ $('tfInstance').onchange=e=>{resetComparison();state.finder=+e.target.value;selectIndex(state.index)};
+ $('tfNew').onclick=async()=>{
+  lock(true);
   $('tfStatus').textContent=L('Példány létrehozása…','Creating instance…');
   try{
    const r=await request({createToolFinder:true});
    if(!r||!panel.isConnected||!dlg.open)return;
+   resetComparison();
    state.finder=r.createdFinder;
    live.set(state.finder,nameOf(state.finder));
    instances();selectIndex(state.index)
   }catch(err){
    if(panel.isConnected)$('tfStatus').textContent=err.message
-  }finally{button.disabled=false}
+  }finally{lock(false)}
  };
  instances();selectIndex(state.index,true)
 }

@@ -9,7 +9,7 @@ function engineStatus(){
   'Wasm · '+numberText(stats.cells)+L(' sejt',' cells');
  $('engineText').title=failure||'C++ · Emscripten / Embind · Web Worker'+(stats?' · '+numberText(stats.edges)+L(' él',' edges'):'');
  $('browse').innerHTML=icon('layers',15)+L('Sejtböngésző','Cell browser');
- $('finderOpen').disabled=executing;
+ $('finderOpen').disabled=executing||!!(session&&waiting.size);
  $('arcOpen').disabled=!!pending()||executing;
 }
 function initEngine(){
@@ -59,6 +59,7 @@ async function ready(){
     for(const [k,id] of Object.entries(result.keys))session.reverse.set(id,K[k]);
     for(const [id,rid] of Object.entries(result.aliases))session.reverse.set(rid,id);
    }
+   if(result.graph&&session.finderUI)delete session.finderUI.comparison;
    Object.assign(session,result);job.resolve(result)
   }
   engineStatus()
@@ -74,13 +75,21 @@ async function request(req){
  if(!await ready()||stamp!==generation)return null;
  return send(req)
 }
-// Graph helpers always read the same transferred snapshot, including stack and ARC.
-function ptr(id){const a=session?.graph;return a&&id>0&&id<a[0]?a[id]:0}
-function label(id){const p=ptr(id);return p?session.labels[session.graph[p+2]]:''}
-function typeOf(id){const p=ptr(id);return p?session.graph[p+1]:0}
+// Render an earlier snapshot synchronously without replacing the live World.
+// Worker replies transfer a fresh array, so retaining the previous one is enough.
+let graphView;
+function readGraph(){return graphView??session}
+function withGraph(snapshot,draw){
+ const previous=graphView;
+ graphView=snapshot;
+ try{return draw()}finally{graphView=previous}
+}
+function ptr(id){const a=readGraph()?.graph;return a&&id>0&&id<a[0]?a[id]:0}
+function label(id){const p=ptr(id);return p?readGraph().labels[readGraph().graph[p+2]]:''}
+function typeOf(id){const p=ptr(id);return p?readGraph().graph[p+1]:0}
 function nameOf(id){return label(id)||'#'+id}
 function edgesOf(id){
- const p=ptr(id),a=session.graph,rows=[];
+ const p=ptr(id),a=readGraph().graph,rows=[];
  if(p)for(let i=p+4,end=i+2*a[p+3];i<end;i+=2)rows.push([a[i],a[i+1]]);
  return rows
 }

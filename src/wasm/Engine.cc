@@ -1,4 +1,4 @@
-#include "Program.h"
+#include "Finder.h"
 #include <optional>
 #include "arc/Task.h"
 #include "cells/Compiler.h"
@@ -26,6 +26,7 @@ struct Engine {
     };
     std::unique_ptr<TestLibrary> tests;
     // Keep standalone finders alive in this World, independently of the editor program.
+    FinderLab finderLab{w};
     std::vector<std::unique_ptr<ToolFinder>> finders;
     Id id(CellI& c) { return w.registry.id(&c); }
 
@@ -185,6 +186,12 @@ struct Engine {
         if(!program && (req.contains("start")||req.contains("steps")))throw std::runtime_error("No program");
         if(req.contains("start"))program->start(program->resolve(req.at("start")));
         if(req.contains("steps"))out["run"]=program->advance(req.at("steps"),req.value("frame",false));
+        std::vector<ToolFinder*> libraries{ &w.stdLib().toolFinder(), &w.arcLib().toolFinder() };
+        if (tests) libraries.push_back(&tests->lib.toolFinder());
+        if (req.contains("finder") || req.value("snapshot", true))
+            out["finderInputs"] = finderLab.inputs(program.get(), libraries);
+        if (req.contains("finder"))
+            out["finderResult"] = finderLab.run(req.at("finder"), out.at("finderInputs"));
         if(req.value("snapshot",true)){
             graph.read();
             out["read"]={{"millis",graph.millis},{"materialized",graph.lazyCreated},{"bytes",graph.data.size()*sizeof(Id)}};

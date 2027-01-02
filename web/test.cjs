@@ -69,6 +69,69 @@ async function run(){
  }
  assert(read.edge(read.edge(read.edge(existing[0],'consequences'),'rootNode'),'children'));
  console.log('PASS · library finders and two independent empty ToolFinders');
+ // ToolFinder operations run in C++. Verify the actual key, referenced entries
+ // and result list cells, independently of the visual projection.
+ const finder=one, other=created.createdFinder;
+ const set=created.finderInputs.find(i=>i.source==='consequences'&&read.label(i.tool)==='op::Set');
+ const add=created.finderInputs.find(i=>i.source==='selfBuilders'&&read.label(i.tool)==='op::Add');
+ const sample=name=>created.finderInputs.find(i=>i.source==='sample'&&read.label(i.id)===name).id;
+ const green5=sample('pixel.green = 5'),green7=sample('pixel.green = 7'),greenX=sample('pixel.green = X');
+ const equation=sample('X + 2 = 5');
+ const shared=read.edge(add.tool,'selfBuilders');
+ const list=(edge,id)=>{
+  const items=[];
+  for(let n=edge(id,'first');n;n=edge(n,'next'))items.push(edge(n,'value'));
+  return items
+ };
+ function operation(action,input,index='consequences',target=finder,snapshot=true){
+  return send({finder:{finder:target,index,action,input},snapshot})
+ }
+ const output=r=>list(graph(r).edge,r.finderResult.list);
+ const bad=JSON.parse(e.request(JSON.stringify({finder:{finder,index:'knowledge',action:'register',input:finder}})));
+ assert(bad.error);
+ assert.deepEqual(output(operation('match',green5)),[]);
+ const serialized=operation('serialize',set.id);
+ const key=output(serialized);
+ assert(key.length && !graph(serialized).edge(graph(serialized).edge(finder,'tools'),'first'));
+ operation('register',set.id,'consequences',finder,false);
+ const registered=operation('register',set.id);
+ const {edge:edgeOf}=graph(registered);
+ assert.deepEqual(list(edgeOf,edgeOf(finder,'tools')),[set.tool]);
+ assert(!edgeOf(edgeOf(other,'consequences'),'first'));
+ const pair=edgeOf(edgeOf(edgeOf(finder,'consequences'),'first'),'value');
+ assert.deepEqual(list(edgeOf,edgeOf(pair,'key')),key);
+ const entry=edgeOf(pair,'value');
+ assert.equal(edgeOf(entry,'tool'),set.tool);
+ const matched=operation('match',green5);
+ assert.deepEqual(output(matched),[entry]);
+ assert.deepEqual(output(operation('match',set.id)),[entry]);
+ operation('register',add.id,'selfBuilders',finder,false);
+ const self=operation('match',add.id,'selfBuilders');
+ assert.equal(graph(self).edge(add.tool,'selfBuilders'),shared);
+ assert.equal(graph(self).edge(output(self)[0],'tool'),add.tool);
+ for(const id of [green5,green7,green5])operation('register',id,'knowledge',finder,false);
+ const capture=operation('match',greenX,'knowledge');
+ assert.deepEqual(output(capture).map(id=>graph(capture).edge(id,'effect')).sort(),[green5,green7].sort());
+ const exact=operation('match',green5,'knowledge');
+ assert.equal(output(exact).length,1);
+ assert.equal(graph(exact).edge(output(exact)[0],'effect'),green5);
+ const discovery=operation('register',equation,'solvers',existing[0]);
+ const sameSolvers=operation('register',equation,'solvers',existing[0]);
+ assert.equal(discovery.stats.cells,sameSolvers.stats.cells);
+ const solver=operation('match',equation,'solvers',existing[0]);
+ assert(output(solver).length && output(solver).every(id=>graph(solver).edge(id,'solver')));
+ const editor=send({...samples.draft(samples.demo('get'))});
+ const getInput=editor.finderInputs.find(i=>i.source==='editor');
+ assert(getInput && Object.values(editor.aliases).includes(getInput.id));
+ const editorKey=output(operation('serialize',getInput.id,'knowledge'));
+ operation('register',getInput.id,'knowledge',other,false);
+ const lookedUp=operation('match',getInput.id,'knowledge',other);
+ assert.equal(output(lookedUp).length,1);
+ const ed=graph(lookedUp).edge;
+ const editorPair=ed(ed(ed(other,'knowledge'),'first'),'value');
+ assert.deepEqual(list(ed,ed(editorPair,'key')),editorKey);
+ assert(send({stability:true}).stable);
+ console.log('PASS · Serialize, Register, Match, captures, self-builders, solvers and editor inputs');
  for(const key of Object.keys(samples.demos).filter(k=>k!=='blank')){
   const cmd=program(key);
   if(key==='recursion'){cmd.frame=true;cmd.stability=true}

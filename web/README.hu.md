@@ -18,6 +18,16 @@ A **ToolFinder** gomb a Sejtböngésző mellett nyitja meg a kereső gráfját. 
 - A **Logikai nézet** az éppen kiválasztott indexet mutatja. A pluszjellel kinyithatod az ágakat. Az egymást követő, elágazás nélküli kulcselemek közös kártyán jelennek meg. A zöld kártya regisztrált bejegyzést jelöl. Kattints rá a teljes kulcs és a `ToolEntry` megtekintéséhez. A kulcs bármelyik elemével a hozzá tartozó csomópontra léphetsz.
 - A **Részletes sejtnézet** ugyanannak a csomópontnak a tényleges éleit mutatja. Kattints a gráf fölött a **ToolFinder** feliratra a teljes keresőhöz, az index nevére a **TrieMap** sejtjéhez vagy a **rootNode** feliratra a gyökérhez. Az él kulcsa és célsejtje külön is megnyitható. Egy bejegyzésnél a `data → value → key` útvonalon találod az eltárolt kulcslistát, a `data → value → value` útvonalon pedig a `ToolEntry` sejtet.
 
+### Serialize, Register és Match
+
+1. Nyiss egy üres keresőt. A **Következmények** fülön válaszd az `op::Set` leírását. A **Serialize** megmutatja a kulcsot alkotó sejtek sorrendjét. A **Kulcs** feliratra kattintva magát a létrehozott listát is bejárhatod.
+2. A **Register** felveszi a kiválasztott eszközt az összes következményével és önépítőjével. Egy már regisztrált eszköz ismételt felvétele nem hoz létre másolatot. Az **Előtte** és **Utána** gombbal összehasonlíthatod a két állapotot. Az előző gráf csak olvasható, a váltás nem vonja vissza a műveletet.
+3. Válaszd a `pixel.green = 5` példát, majd nyomd meg a **Match** gombot. A találat az `op::Set` bejegyzése. Kattints a találatra az útvonal és az építők megtekintéséhez. Az illesztés nem aktiválja az eszközt, a pixel változatlan marad.
+
+A **Tudás** fülön regisztráld külön a `pixel.green = 5` és a `pixel.green = 7` állítást. A `pixel.green = X` lekérdezés mindkét bejegyzést megtalálja. A **Megoldók** fülön a **Register** a keresőben lévő eszközökből állít elő megoldókat. A `std.toolFinder` példányon ezt az `X + 2 = 5` egyenlettel próbálhatod ki.
+
+A **Bemenet** mellett a kocka ikonnal megnyithatod a bemeneti sejtet. A legördülő listában az adott indexhez tartozó eszközleírások, példák és a szerkesztett program teljes, legfeljebb 128 elemből álló primitív kifejezései közül választhatsz. A kereső mindig a legutóbbi művelet két állapotát őrzi. Másik bemenet vagy példány választásakor, illetve a World gráfjának újabb beolvasásakor az összehasonlítás lezárul.
+
 ## Futtatási modell
 
 - Az Emscripten által előállított motor és az Embind híd egy külön Workerben él. Az `OpActivator::activate()` a `step()` metódust ismétli. A kezelőfelület ugyanezt a metódust használja. A gyorsfuttatás a következő megálláskor készít teljes pillanatképet.

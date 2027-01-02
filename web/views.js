@@ -35,7 +35,7 @@ for(const op of Object.keys(kinds)){
 }
 function typeView(id){
  const tid=typeOf(id),type=label(tid),base=type.split('<')[0].replace(/^std::/,'');
- const registry=session.views??=new Map();
+ const registry=readGraph().views??=new Map();
  if(!registry.has(tid)){
   // Generate a separate member view for runtime types from their actual schema.
   const schema=getEdge(tid,'members');
@@ -52,10 +52,10 @@ function stabilityText(r){
 }
 function viewDetail(id){
  if(!ptr(id))return '';
- const address=session.graph[ptr(id)].toString(16).toUpperCase(),type=typeOf(id);
+ const address=readGraph().graph[ptr(id)].toString(16).toUpperCase(),type=typeOf(id);
  return '<div class="entity"><small>#'+id+' · WASM 0x'+address+'</small><h2>'+esc(nameOf(id))+'</h2>'+jump(type,label(type)||L('Névtelen típus','Unnamed type'))+
  '</div><div class="previewBox">'+typeView(id)+'</div><h3>'+L('Kulcs és célsejt','Key and target cell')+'</h3>'+
- '<div class="memberList">'+[[session.typeKey,type],...edgesOf(id)].map(([k,v])=>'<div>'+jump(k)+'<span>→</span>'+jump(v)+'</div>').join('')+'</div>'
+ '<div class="memberList">'+[[readGraph().typeKey,type],...edgesOf(id)].map(([k,v])=>'<div>'+jump(k)+'<span>→</span>'+jump(v)+'</div>').join('')+'</div>'
 }
 function incomingCounts(){
  const a=session.graph,refs=new Uint32Array(a[0]);

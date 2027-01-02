@@ -280,7 +280,15 @@ TEST_F(ToolFinderTest, LibraryIndexesAreTraversableCells)
                     EXPECT_TRUE(step.isA(std.List) || step.isA(std.op.BuilderNode));
                 }
             } else if (&name != &id.knowledge) {
-                EXPECT_TRUE(entry.has(id.tool));
+                ASSERT_TRUE(entry.has(id.tool));
+                auto matches = library.toolFinder().matchEntries(entry[id.effect], kind);
+                bool found = false;
+                for (auto& match : *matches) {
+                    if (&match == &entry) {
+                        found = true;
+                    }
+                }
+                EXPECT_TRUE(found) << entry[id.tool].label();
                 ASSERT_TRUE(entry.has(id.builders));
                 EXPECT_TRUE(entry[id.builders].has(id.first));
             }
@@ -294,6 +302,61 @@ TEST_F(ToolFinderTest, LibraryIndexesAreTraversableCells)
         ++indexes;
     }
     EXPECT_EQ(indexes, 4);
+}
+
+TEST_F(ToolFinderTest, MatchReturnsRegisteredCellsWithoutActivation)
+{
+    auto& pixel = *new Object(w, w.arc.Color, "pixel");
+    auto& get = w.op.get(w.op.unknown_(pixel), w.op.const_(id.green));
+    auto& request = w.op.equal(get, w.op.const_(_5_));
+    EXPECT_TRUE(matchEntries(request, DescriptionKind::consequence)->empty());
+    add(std.op.Set);
+    auto matches = matchEntries(request, DescriptionKind::consequence);
+    ASSERT_EQ(matches->size(), 1);
+    auto& entry = (*matches)[id.first][id.value];
+    EXPECT_EQ(&entry[id.tool], &std.op.Set);
+    EXPECT_TRUE(pixel.missing(id.green));
+    auto same = matchEntries(entry[id.effect], DescriptionKind::consequence);
+    ASSERT_EQ(same->size(), 1);
+    EXPECT_EQ(&(*same)[id.first][id.value], &entry);
+
+    auto& shared = std.op.Get[id.selfBuilders];
+    add(std.op.Get);
+    EXPECT_EQ(&std.op.Get[id.selfBuilders], &shared);
+    auto builders = matchEntries(get, DescriptionKind::selfBuilder);
+    ASSERT_EQ(builders->size(), 1);
+    EXPECT_EQ(&(*builders)[id.first][id.value][id.tool], &std.op.Get);
+}
+
+TEST_F(ToolFinderTest, MatchIncludesExactFactsAndCapturesWithoutGrowingTheIndex)
+{
+    Object x(w, std.Number, "X");
+    Object pixel(w, w.arc.Color, "pixel");
+    auto& get = w.op.get(w.op.const_(pixel), w.op.const_(id.green));
+    auto& first = w.op.equal(get, w.op.const_(_3_));
+    auto& second = w.op.equal(get, w.op.const_(_5_));
+    auto& query = w.op.equal(get, w.op.unknown_(x));
+    addPrompt(first);
+    addPrompt(second);
+    auto one = matchEntries(first, DescriptionKind::knowledge);
+    ASSERT_EQ(one->size(), 1);
+    EXPECT_EQ(&(*one)[id.first][id.value][id.effect], &first);
+    auto match = [&] {
+        auto entries = matchEntries(query, DescriptionKind::knowledge);
+        ASSERT_EQ(entries->size(), 2);
+        std::set<CellI*> facts;
+        for (auto& entry : *entries) {
+            facts.insert(&entry[id.effect]);
+        }
+        EXPECT_EQ(facts, (std::set<CellI*> { &first, &second }));
+    };
+    match();
+    const auto live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) {
+        match();
+    }
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+    EXPECT_EQ(&(*this)[id.knowledge][id.size], &_2_);
 }
 
 TEST_F(ToolFinderTest, KnowledgeRetainsBothAPrefixAndItsExtension)

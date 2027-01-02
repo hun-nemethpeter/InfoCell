@@ -357,6 +357,14 @@ void ToolFinder::add(CellI& tool)
         }
     }
     if (description.has(id.selfBuilders)) {
+        // The tool may already belong to another finder. Populate this index
+        // without replacing the original tool's builder and mapping cells.
+        if (tool.has(id.selfBuilders)) {
+            for (CellI& selfBuilder : description[id.selfBuilders]) {
+                add(tool, selfBuilder, DescriptionKind::selfBuilder);
+            }
+            return;
+        }
         bool firstBuilder = true;
         // A shared tool can outlive this finder. Keep its builder list on the tool.
         List& mappingList = *new List(w, std.Cell);
@@ -414,6 +422,12 @@ Map& ToolFinder::generateAlternativeParameterMapping(CellI& selfBuilder)
 }
 
 // ============================================================================
+static bool isParameterSlot(CellI& type)
+{
+    auto& ast = type.w.std.ast;
+    return &type == &ast.Self || &type == &ast.Return || &type == &ast.Parameter || &type == &ast.Member;
+}
+
 void ToolFinder::addKeyWithParamValue(List& path, CellI& key, CellI& value, ParamValueKind& paramValueKind)
 {
     auto& type = value.__type__();
@@ -425,7 +439,7 @@ void ToolFinder::addKeyWithParamValue(List& path, CellI& key, CellI& value, Para
     } else if (&type == &std.op.UnknownVar) {
         path.add(id.variable);
         paramValueKind = ParamValueKind::UnknownVar;
-    } else if (&type == &std.ast.Self || &type == &std.ast.Return || &type == &std.ast.Parameter || &type == &std.ast.Member) {
+    } else if (isParameterSlot(type)) {
         if (value.has(id.value) && value[id.value].has(id.value)) {
             path.add(id.value);
             appendLiteral(path, value[id.value][id.value]);
@@ -670,10 +684,28 @@ List& ToolFinder::findToolsByDescription(CellI& effect, DescriptionKind descript
 // ============================================================================
 std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description, DescriptionKind descriptionKind)
 {
-    TRACE(toolFinderExplore, "findBuildersForDescription {}", description.label());
+    return findMatches(description, descriptionKind, LookupResult::builders);
+}
+
+std::unique_ptr<List> ToolFinder::matchEntries(CellI& description, DescriptionKind kind)
+{
+    if (kind == DescriptionKind::solver) {
+        auto entries = std::make_unique<IndexList>(w);
+        for (auto* entry : getSolvers(description, LookupResult::entries)) {
+            entries->add(*entry);
+        }
+        return entries;
+    }
+    return findMatches(description, kind, LookupResult::entries);
+}
+
+std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKind descriptionKind, LookupResult result)
+{
+    TRACE(toolFinderExplore, "findMatches {}", description.label());
 
     auto ret = std::make_unique<IndexList>(w);
     SolverState solverState(&indexFor(descriptionKind)[id.rootNode], *this, description);
+    solverState.m_saveCapturePaths = result == LookupResult::builders;
 
     solverState.m_processFn = [this](std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr) {
         SolverPointer pointer = solverNodePtr->pointer();
@@ -706,6 +738,15 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
                     commandFns[1](solverNode, memberName, memberValue);
                 } else if (&memberValue.__type__() == &std.op.UnknownVar) {
                     commandFns[2](solverNode, memberName, memberValue);
+                } else if (isParameterSlot(memberValue.__type__())) {
+                    // A description can itself be the query. A parameter is a
+                    // leaf, even when a sibling trie branch contains a call.
+                    if (memberValue.has(id.value) && memberValue[id.value].has(id.value)) {
+                        commandFns[1](solverNode, memberName, memberValue[id.value]);
+                    } else {
+                        solverNode.checkKey(memberName);
+                        solverNode.checkKeyValue(id.op, id.variable);
+                    }
                 } else {
                     commandFns[3](solverNode, memberName, memberValue);
                 }
@@ -795,7 +836,7 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
     solverState.m_popFn = [this](SolverStateNode& solverNode) {
         solverNode.checkKeyValue(id.op, id.pop);
     };
-    solverState.m_resultFn = [this, &ret](SolverStateNode& solverNode) {
+    solverState.m_resultFn = [this, &ret, result](SolverStateNode& solverNode) {
         auto* entry = terminalEntry(*solverNode.m_nodePtr);
         if (!entry) {
             return;
@@ -819,6 +860,11 @@ std::unique_ptr<List> ToolFinder::findBuildersForDescription(CellI& description,
                 ret->clear();
                 return;
             }
+        }
+        if (result == LookupResult::entries) {
+            // An exact knowledge fact is a match even without a builder.
+            ret->add(*entry);
+            return;
         }
         if (solverNode.m_capturedValue) {
             List& builder = *new List(w, std.Cell, fmt::format("builder for unfify {} with {}", solverNode.m_capturedVar->label(), solverNode.m_capturedValue->label()));
@@ -1393,7 +1439,9 @@ bool ToolFinder::SolverStateNode::evaluate()
             } else {
                 m_capturedValue = command.m_key1;
                 m_capturedVar   = command.m_key2;
-                m_capturedPath  = saveCurrentPath();
+                if (m_state.m_saveCapturePaths) {
+                    m_capturedPath = saveCurrentPath();
+                }
             }
         }
     }
@@ -1561,6 +1609,15 @@ ToolFinder::SolverStateNode* ToolFinder::SolverStateNode::step()
     for (int i = 0; i < popCount; ++i) {
         popFn(*solverNodePtr);
     }
+    // The next input may enumerate literal children immediately (e.g.
+    // get(pixel, green) == X). Consume the pops before it inspects the trie.
+    if (!solverNodePtr->empty()) {
+        if (!solverNodePtr->evaluate()) {
+            m_matchStatus = MatchStatus::failed;
+            return nullptr;
+        }
+        solverNodePtr->m_subCommands.clear();
+    }
 
     return solverNodePtr;
 }
@@ -1581,7 +1638,7 @@ void ToolFinder::SolverStateNode::pointer(SolverPointer& solverPointer)
 }
 
 // ============================================================================
-std::vector<CellI*> ToolFinder::getSolvers(CellI& description)
+std::vector<CellI*> ToolFinder::getSolvers(CellI& description, LookupResult result)
 {
     TRACE(toolFinderExplore, "getSolvers {}", description.label());
 
@@ -1681,10 +1738,10 @@ std::vector<CellI*> ToolFinder::getSolvers(CellI& description)
     solverState.m_popFn = [this](SolverStateNode& solverNode) {
         solverNode.checkKeyValue(id.op, id.pop);
     };
-    solverState.m_resultFn = [this, &results](SolverStateNode& solverNode) {
+    solverState.m_resultFn = [this, &results, result](SolverStateNode& solverNode) {
         auto* entry = terminalEntry(*solverNode.m_nodePtr);
         if (entry && entry->has(id.solver)) {
-            results.push_back(&(*entry)[id.solver]);
+            results.push_back(result == LookupResult::entries ? entry : &(*entry)[id.solver]);
         }
     };
 

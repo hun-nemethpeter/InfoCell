@@ -54,6 +54,57 @@ with sync_playwright() as pw:
         assert empty != standard
         assert page.locator("#tfIndexes b").all_text_contents() == ["0"] * 5
         assert page.locator("#tfTree [data-node]").count() == 1
+        def operation(action):
+            page.click("#tf" + action)
+            wait()
+            assert page.get_attribute("#tfAfter", "aria-pressed") == "true", page.inner_text("#tfResult")
+            assert page.inner_text("#tfResult b") == action
+
+        def choose_example(name):
+            rid = page.evaluate("name=>session.finderInputs.find(i=>i.source==='sample'&&label(i.id)===name).id", name)
+            page.select_option("#tfInput", str(rid))
+
+        assert "op::Set" in page.inner_text("#tfInput option:checked")
+        operation("Match")
+        assert page.locator("[data-hit]").count() == 0
+        assert ("Nincs találat" if lang == "hu" else "No match") in page.inner_text("#tfResult")
+        operation("Serialize")
+        tokens = page.locator("#tfResult .tfFlow button").all_text_contents()
+        assert tokens[:3] == ["op", "type", "op::Equal"] and "variable" in tokens
+        page.click("#tfBefore")
+        assert page.locator("#tfResult .tfFlow button").count() == 0
+        assert page.is_disabled("#tfRegister")
+        page.click("#tfAfter")
+        assert page.locator("#tfResult .tfFlow button").all_text_contents() == tokens
+        page.locator("#tfResult .jump").last.click()
+        assert "List" in page.inner_text("#tfInspector")
+        page.click("#tfLogical")
+        operation("Register")
+        assert page.locator("#tfIndexes b").all_text_contents() == ["1", "0", "0", "0", "1"]
+        assert page.locator("#tfInspector .tfTokens button").all_text_contents() == tokens
+        registered = page.locator("#tfTree .marked button[data-node]").get_attribute("data-node")
+        page.click("#tfBefore")
+        assert page.locator("#tfIndexes b").all_text_contents() == ["0"] * 5
+        assert page.locator("#tfTree .terminal").count() == 0
+        page.click("#tfDetail")
+        assert "children" not in page.inner_text("#tfInspector")
+        page.click("#tfAfter")
+        assert page.locator("#tfTree .chosen button").get_attribute("data-jump") == registered
+        assert "data" in page.inner_text("#tfInspector")
+        page.click("#tfLogical")
+        choose_example("pixel.green = 5")
+        operation("Match")
+        assert page.get_attribute("[data-hit]", "data-hit") == registered
+        assert "op::Set" in page.inner_text("#tfResult")
+        page.click("#tfBefore")
+        assert page.locator("#tfTree .terminal").count() == 1
+        assert not page.locator("#tfTree .marked").count()
+        page.click("#tfAfter")
+        assert page.locator("#tfTree .marked").count() == 1
+        page.click("#tfInspector [data-use]")
+        assert "op::Set" in page.inner_text("#tfInput option:checked")
+        assert page.is_disabled("#tfBefore")
+
         page.click('#tfIndexes [data-index="knowledge"]')
         page.click("#tfDetail")
         root_id = page.evaluate("id=>getEdge(getEdge(id,'knowledge'),'rootNode')", int(empty))
@@ -78,7 +129,7 @@ with sync_playwright() as pw:
         assert page.evaluate("document.querySelector('#finderPanel').scrollWidth <= innerWidth")
         page.click("#cancel")
         page.set_viewport_size({"width": 1380, "height": 900})
-        print(lang, "PASS ToolFinder, stored key, cell navigation and empty instance", flush=True)
+        print(lang, "PASS ToolFinder, Serialize, Register, Match, before/after, cell navigation", flush=True)
 
         page.click("#step")
         wait()

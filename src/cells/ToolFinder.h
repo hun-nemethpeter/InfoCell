@@ -68,6 +68,8 @@ public:
     void add(CellI& tool);
     void addPrompt(CellI& prompt);
     List& add(CellI& tool, CellI& description, DescriptionKind descriptionKind);
+    // Return the terminal ToolEntry cells without building or activating tools.
+    std::unique_ptr<List> matchEntries(CellI& description, DescriptionKind kind);
     List& findToolsByDescription(CellI& description, DescriptionKind descriptionKind);
     List* solve(CellI& equation);
     CellI& findConversionTools(CellI& from, CellI& to);
@@ -101,6 +103,7 @@ public:
         CellI& m_description;
         std::unique_ptr<SolverStateNode> m_startSolverNode;
         std::deque<SolverStateNode*> m_nextStates;
+        bool m_saveCapturePaths = true;
     };
 
     struct SolverPointer
@@ -230,7 +233,9 @@ protected:
     std::list<RecombineResult> recombine(ToolIndex& permutations, CellI& description);
     void exploreSlotManipulationFor(CellI& description);
     void addSolver(CellI& description, std::initializer_list<CellI*> steps);
-    std::vector<CellI*> getSolvers(CellI& description);
+    enum class LookupResult { builders, entries };
+    std::unique_ptr<List> findMatches(CellI& description, DescriptionKind kind, LookupResult result);
+    std::vector<CellI*> getSolvers(CellI& description, LookupResult result = LookupResult::builders);
     bool rememberPermutation(ToolIndex& permutations, CellI& description);
     bool isConstantFoldingPossible(CellI& description);
     CellI& doConstantFolding(CellI& description);
