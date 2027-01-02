@@ -365,6 +365,16 @@ async function run(){
   if(key in expected)assert.equal(label(edge(r.run.root,'value')),expected[key]);
   console.log(key,r.run.count,r.stats.cells)
  }
+ // This order suspends Multiply before its left operand has a value.
+ const reversed=samples.demo('recursion');
+ const product=Object.values(reversed.nodes).find(n=>n.kind==='Multiply').links;
+ const {lhs,rhs}=samples.K;
+ [product[lhs],product[rhs]]=[product[rhs],product[lhs]];
+ const left=send({...samples.draft(reversed),start:reversed.start,steps:20000,stability:true});
+ assert(left.run.done);
+ const leftGraph=graph(left);
+ assert.equal(leftGraph.label(leftGraph.edge(left.run.root,'value')),'120');
+ console.log('PASS · recursive call in the left operand',left.run.count);
  const task={train:[{input:[[1]],output:[[2]]}],test:[{input:[[3,4]]},{input:[[6]]}]};
  const r=send({taskId:'a',task,outputs:[[[4,3]],[[1]]],stability:true});
  const {edge,label}=graph(r);

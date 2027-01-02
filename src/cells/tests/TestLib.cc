@@ -53,6 +53,27 @@ TestLibAst::TestLibAst(World& w, Ast::Scope& scope) :
                 .then_(return_(multiply(p_("input"), self()("factorial")("input", subtract(p_("input"), _(_1_))))))
                 .else_(return_(_(_1_))));
 
+    testStruct.addMethod("factorialLeft")
+        .parameters(parameter("input", _(std.Number)))
+        .returnType(_(std.Number))
+        .instructions(
+            if_(greaterThanOrEqual(p_("input"), _(_1_)))
+                .then_(return_(multiply(self()("factorialLeft")("input", subtract(p_("input"), _(_1_))), p_("input"))))
+                .else_(return_(_(_1_))));
+
+    testStruct.addMethod("firstArg")
+        .parameters(parameter("a", _(std.Number)), parameter("b", _(std.Number)))
+        .returnType(_(std.Number))
+        .instructions(return_(p_("a")));
+
+    testStruct.addMethod("nestedArg")
+        .parameters(parameter("input", _(std.Number)))
+        .returnType(_(std.Number))
+        .instructions(
+            if_(greaterThanOrEqual(p_("input"), _(_1_)))
+                .then_(return_(self()("firstArg")("a", p_("input"))("b", self()("nestedArg")("input", subtract(p_("input"), _(_1_))))))
+                .else_(return_(_(_0_))));
+
     scope.add<Enum>("TestEnum")
         .values(
             ev_("value1"), // init with Void

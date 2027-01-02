@@ -1402,13 +1402,24 @@ function frameValues(idx,locals=false){
   return esc(title(g.nodes[key]))+' = <b>'+esc(value?title(value):'∅')+'</b>';
  }).join(' · ');
 }
+function savedEdges(records){
+ const rows=records.map(record=>{
+  const cell=getEdge(record,'target'),key=getEdge(record,'key'),value=getEdge(record,'value');
+  const targetName=label(cell)||label(typeOf(cell));
+  const result=value?jump(value,label(value)||label(typeOf(value))):'<small>'+L('Hiányzó él','Absent edge')+'</small>';
+  return '<li data-saved="'+record+'"><div>'+jump(cell,targetName)+'<b>·</b>'+jump(key)+'<span>→</span>'+result+'</div>'+
+   jump(record,'#'+record)+'</li>';
+ }).join('');
+ return '<section id="savedEdges"><h3>'+L('Felfüggesztett hívás','Suspended call')+'</h3>'+
+  '<p>'+L('Célsejt · kulcs → mentett érték','Target · key → saved value')+'</p><ul>'+rows+'</ul></section>';
+}
 function showStack(){
  const pane=$('stackPane'),stack=framesIn(g,runtime,selected);
  const entry=g.nodes[runtime?.root||g.entryFn||g.start],output=entry&&target(g,entry,'value');
  const rows=stack.map(({node,frame,fn,inputs,locals,saved},i)=>{
   const args=frameValues(inputs),vars=frameValues(locals,true);
   return '<button class="frameCard'+(i===0?' topFrame':'')+'" data-frame="'+frame.id+'"><strong><span>#'+(stack.length-i)+'</span> '+esc(fn?title(fn):'?')+'</strong><span>'+(args||L('Nincs argumentum','No arguments'))+'</span>'+
-   (vars?'<span>localVars · '+vars+'</span>':'')+'<small>'+node.id+' → '+frame.id+(saved?.recursive?' · '+L('mentve','saved')+' '+Object.keys(saved.frames).length+' op':'')+'</small></button>';
+   (vars?'<span>localVars · '+vars+'</span>':'')+'<small>'+node.id+' → '+frame.id+(saved?' · '+saved.records.length+' '+L('mentett él','saved edges'):'')+'</small></button>';
  });
  const latest=last();
  pane.innerHTML='<div class="stackSummary"><strong>'+L('Mélység','Depth')+' '+stack.length+'</strong><span>'+L('Csúcs','Peak')+' '+(runtime?.peak||stack.length)+'</span>'+
@@ -1420,8 +1431,12 @@ function showStack(){
   const fieldsList=(obj)=>obj?fields(obj).map(k=>'<div class="fieldrow"><code>'+esc(title(g.nodes[k]))+'</code><span>'+esc(title(g.nodes[obj.links[k]])+' · '+obj.links[k])+'</span></div>').join(''):'';
   modal('StackFrame · '+d.frame.id,pinButton(liveId(d.frame.id))+'<h3>ListNode · '+d.node.id+'</h3>'+fieldsList(d.node)+'<h3>StackFrame</h3>'+fieldsList(d.frame)+'<h3>input</h3>'+fieldsList(d.inputs)+
    (d.locals?'<h3>localVars</h3><p>'+frameValues(d.locals,true)+'</p>':'')+
-   (d.saved?'<h3>'+L('A hívó mentett állapotai','Saved caller states')+'</h3>'+Object.entries(d.saved.frames).map(([id,f])=>'<div class="fieldrow"><span>'+esc(title(g.nodes[id]))+'</span><code>'+esc(f.state)+'</code></div>').join(''):'')+
+   (d.saved?savedEdges(d.saved.records):'')+
    ('<div class="actions"><button class="outline" id="viewFrame">'+L('Keret kijelölése','Select frame')+'</button></div>'));
+  if(d.saved)$('savedEdges').onclick=e=>{
+   const id=Number(e.target.closest('[data-jump]')?.dataset.jump);
+   if(id)openExplorer(null,id);
+  };
   if($('viewFrame'))$('viewFrame').onclick=()=>{dlg.close();stackView=true;types=false;select(d.frame.id);fit();if(mobileLayout())rail('right')};
  });
 }

@@ -324,6 +324,29 @@ with sync_playwright() as pw:
         page.click("#quickRecursion")
         page.click("#nextCall")
         wait()
+        page.click("#stackTab")
+        page.locator(".frameCard").first.click()
+        page.wait_for_selector("#savedEdges")
+        records = page.evaluate("""() => {
+            const frame = framesIn(g,runtime,selected)[0].frame;
+            return listValues(getEdge(liveId(frame.id),'ops')).map(id => ({
+                id, type:label(typeOf(id)), target:getEdge(id,'target'),
+                key:label(getEdge(id,'key')), value:getEdge(id,'value')
+            }))
+        }""")
+        assert records and all(r["type"] == "op::SavedState" and r["target"] and r["key"] for r in records)
+        rows = page.locator("#savedEdges [data-saved]")
+        assert rows.evaluate_all("rows=>rows.map(r=>Number(r.dataset.saved))") == [r["id"] for r in records]
+        missing = next(r for r in records if r["key"] == "currentParam" and not r["value"])
+        absent = "Hiányzó él" if lang == "hu" else "Absent edge"
+        assert absent in page.inner_text(f'#savedEdges [data-saved="{missing["id"]}"]')
+        argument = page.evaluate("liveId(g.argument)")
+        record = next(r["id"] for r in records if r["key"] == "value" and r["value"] == argument)
+        page.click(f'#savedEdges [data-saved="{record}"] > button[data-jump]')
+        page.wait_for_selector("#cellDetail .entity")
+        assert f"#{record} " in page.inner_text("#cellDetail .entity")
+        assert all(k in page.inner_text("#cellDetail .previewBox") for k in ("target", "key", "value"))
+        page.click("#cancel")
         page.click("#language")
         assert page.evaluate("document.documentElement.lang") != lang
         assert page.locator(".frameCard").count()==2

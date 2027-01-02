@@ -139,6 +139,7 @@ ID::ID(World& w) :
     structs(w.name("structs")),
     structType(w.name("structType")),
     tag(w.name("tag")),
+    target(w.name("target")),
     templateId(w.name("templateId")),
     templateParams(w.name("templateParams")),
     then(w.name("then")),

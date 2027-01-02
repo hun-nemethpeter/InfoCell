@@ -26,6 +26,11 @@ dialog:has(#arcPanel){width:min(785px,95vw)}
 #cellList small,.jump small,.items small{font-weight:500;color:var(--dim);font-size:.72rem}
 #cellDetail{padding:4px 8px 14px 0;overflow-wrap:anywhere}
 .entity h2{margin:5px 0}
+#savedEdges ul{padding:0;list-style:none;margin:0}
+#savedEdges li{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 0;border-top:1px solid var(--line)}
+#savedEdges li>div{display:flex;align-items:center;flex-wrap:wrap;gap:3px;min-width:0}
+#savedEdges li>.jump{flex:none;color:var(--dim);font-size:.77rem}
+#savedEdges li>div>small{font-style:italic;color:var(--dim)}
 .jump{max-width:100%;height:auto;min-height:28px;display:inline-flex;flex-wrap:wrap;padding:5px 7px;gap:5px;color:#2453ba;text-align:left;overflow-wrap:anywhere;white-space:normal;justify-content:start;font:600 .85rem var(--mono)}
 .memberList>div,.items>div{border-bottom:1px solid var(--line);padding:5px 0}
 .memberList>div{display:grid;align-items:center;grid-template-columns:minmax(0,43%) 22px minmax(0,1fr)}

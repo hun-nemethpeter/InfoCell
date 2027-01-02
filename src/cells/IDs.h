@@ -153,6 +153,7 @@ public:
     String& structs;
     String& structType;
     String& tag;
+    String& target;
     String& templateId;
     String& templateParams;
     String& then;

@@ -335,6 +335,11 @@ void Object::set(CellI& key, CellI& value)
     }
     if (isA(w.std.Index) || __type__()[w.id.members][w.id.index].has(key)) {
         m_members[&key] = &value;
+#ifdef INFOCELL_GRAPH
+        // Both normal execution and restoring a suspended Get replace its
+        // cached result. Track the current target until its frame is freed.
+        if (&key == &w.id.value && &m_type == &w.std.op.Get) w.registry.cacheGet(*this, value);
+#endif
     } else {
         throw "The type doesn't contains this key.";
     }

@@ -229,6 +229,46 @@ void OpActivator::activateOpBlock()
     }
 }
 
+namespace {
+// Calls can store arguments in a map or in a typed parameter object. The
+// cursor always points to a list node, just as it does in Call.currentParam.
+class CallArguments
+{
+public:
+    explicit CallArguments(CellI& args) :
+        args(args), id(args.w.id), isMap(dynamic_cast<Map*>(&args) || args.__type__().has(id.fullyQualifiedName))
+    {
+    }
+
+    CellI* first() const
+    {
+        auto& list = isMap ? args[id.list] : args.membersList();
+        return list.has(id.first) ? &list[id.first] : nullptr;
+    }
+
+    CellI& key(CellI& node) const { return node[id.value][id.key]; }
+
+    CellI& operand(CellI& node) const
+    {
+        if (isMap) return node[id.value][id.value];
+        auto& name = key(node);
+        if (!args.has(name)) throw "Missing call argument";
+        return args[name];
+    }
+
+    CellI& receiver() const
+    {
+        if (isMap) return args[id.index][id.self][id.value][id.value];
+        return args[id.self];
+    }
+
+private:
+    CellI& args;
+    ID& id;
+    bool isMap;
+};
+} // namespace
+
 void OpActivator::activateOpCall()
 {
     CellI& self = *m_currentCell;
@@ -246,50 +286,16 @@ void OpActivator::activateOpCall()
             self.set(w.id.state, state.stackPushAndCall);
         }
     } else if (m_currentState == &state.activateParameters) {
-        CellI* paramNodePtr = nullptr;
-        CellI& parametersType = self[w.id.parameters].__type__();
-        bool parametersIsAMap = dynamic_cast<Map*>(&self[id.parameters]) || parametersType.has(id.fullyQualifiedName);
-        if (parametersIsAMap) {
-            if (self.missing(w.id.currentParam)) {
-                CellI& paramList = self[w.id.parameters][w.id.list];
-                paramNodePtr     = paramList.has(id.first) ? &paramList[id.first] : nullptr;
-            } else {
-                CellI& paramNode = self[w.id.currentParam];
-                if (paramNode.has(w.id.next)) {
-                    paramNodePtr = &paramNode[w.id.next];
-                } else {
-                    self.erase(w.id.currentParam);
-                }
-            }
-            if (paramNodePtr) {
-                CellI& param = (*paramNodePtr)[w.id.value][w.id.value];
-                self.set(w.id.currentParam, *paramNodePtr);
-                m_previousCell = m_currentCell;
-                m_currentCell  = &param;
-            } else {
-                self.set(w.id.state, state.stackPushAndCall);
-            }
+        CallArguments args(self[id.parameters]);
+        auto* next = self.has(id.currentParam) ? self[id.currentParam].getNextOrNullptr() : args.first();
+        if (next) {
+            auto& operand = args.operand(*next);
+            self.set(id.currentParam, *next);
+            m_previousCell = m_currentCell;
+            m_currentCell  = &operand;
         } else {
-            if (self.missing(w.id.currentParam)) {
-                CellI& paramList = self[w.id.parameters].__type__()[id.members][w.id.list];
-                paramNodePtr     = paramList.has(id.first) ? &paramList[id.first] : nullptr;
-            } else {
-                CellI& paramNode = self[w.id.currentParam];
-                if (paramNode.has(w.id.next)) {
-                    paramNodePtr = &paramNode[w.id.next];
-                } else {
-                    self.erase(w.id.currentParam);
-                }
-            }
-            if (paramNodePtr) {
-                CellI& paramKey = (*paramNodePtr)[w.id.value][w.id.key];
-                CellI& param    = self[id.parameters][paramKey];
-                self.set(w.id.currentParam, *paramNodePtr);
-                m_previousCell = m_currentCell;
-                m_currentCell  = &param;
-            } else {
-                self.set(w.id.state, state.stackPushAndCall);
-            }
+            self.erase(id.currentParam);
+            self.set(id.state, state.stackPushAndCall);
         }
     } else if (m_currentState == &state.stackPushAndCall) {
         auto& method = resolveMethod(self);
@@ -317,9 +323,7 @@ CellI& OpActivator::resolveMethod(CellI& call)
         return target;
     }
 
-    auto& parameters = dynamic_cast<Map&>(call[id.parameters]);
-    auto& receiver = parameters.getValue(id.self)[id.value];
-
+    auto& receiver = CallArguments(call[id.parameters]).receiver()[id.value];
     return dynamic_cast<Map&>(receiver.__type__()[id.methods]).getValue(target);
 }
 
@@ -331,34 +335,33 @@ void OpActivator::pushStackFrame(CellI& call, CellI& method)
     try {
         auto& input = frame[id.input];
         if (call.has(id.parameters)) {
-            auto& args = call[id.parameters];
-            auto& type = args.__type__();
-            if (dynamic_cast<Map*>(&args) || type.has(id.fullyQualifiedName)) {
-                for (auto& arg : args) {
-                    input.set(arg[id.key], arg[id.value][id.value]);
-                }
-            } else {
-                for (auto& slot : type[id.members]) {
-                    auto& key = slot[id.key];
-                    input.set(key, args[key][id.value]);
-                }
+            CallArguments args(call[id.parameters]);
+            for (auto* node = args.first(); node; node = node->getNextOrNullptr()) {
+                input.set(args.key(*node), args.operand(*node)[id.value]);
             }
         }
 
-        method.erase(id.value);
         call.set(id.state, std.op.Call.State.stackPop);
         caller[id.value][id.method].set(id.lastOp, call);
         if (method.has(id.state) && &method[id.state] != &std.op.State.ready) {
             // Save the suspended invocation before reusing its instructions.
-            auto& states = *new List(w, std.op.SavedState);
-            frame.set(id.ops, states);
+            auto records = std::make_unique<List>(w, std.op.SavedState);
+            frame.set(id.ops, *records);
+            auto& states = *records.release();
             for (CellI* op = &method[id.lastOp]; op != &method;) {
                 saveOpState(states, *op);
                 op = &(*op)[op->has(id.parent) ? id.parent : id.previous];
             }
             saveOpState(states, method);
-            method.set(id.state, std.op.State.ready);
+
+            // Finish collecting the snapshot before reusing any instruction.
+            for (auto& saved : states) {
+                auto& key = saved[id.key];
+                if (&key == &id.state) saved[id.target].set(key, std.op.State.ready);
+                if (&key == &id.currentParam) saved[id.target].erase(key);
+            }
         }
+        method.erase(id.value);
     } catch (...) {
         Object::releaseStackNode(node);
         throw;
@@ -569,9 +572,6 @@ void OpActivator::activateOpGet()
         CellI& key  = self[w.id.key][w.id.value];
 
         self.set(w.id.value, cell[key]);
-#ifdef INFOCELL_GRAPH
-        w.registry.cacheGet(self, self[id.value]);
-#endif
         self.set(w.id.state, state.ready);
         m_previousCell = m_currentCell;
         m_currentCell  = &self[w.id.previous];
@@ -1064,111 +1064,91 @@ void OpActivator::activateOpWhile()
     }
 }
 
+namespace {
+// The suspended path runs from Function.lastOp back to the function. At
+// each step preserve the results already computed for that instruction.
+// The operand currently being evaluated will supply its own result.
+template <typename Visitor>
+void visitSuspendedOpState(CellI& op, Visitor visit)
+{
+    auto& id    = op.w.id;
+    auto& ops   = op.w.std.op;
+    auto& type  = op.__type__();
+    auto& phase = op[id.state];
+
+    visit(op, id.state);
+    visit(op, id.previous);
+    if (&type == &ops.Block || &type == &ops.If || &type == &ops.Do || &type == &ops.While) {
+        visit(op, id.status);
+    } else if (&type == &ops.Function) {
+        // The stack link belongs to the frame manager. The new return value
+        // must remain available until the caller reaches stackPop.
+        visit(op, id.lastOp);
+    } else if (&type == &ops.Call) {
+        visit(op, id.currentParam);
+        if (&phase == &ops.Call.State.activateParameters && op.has(id.currentParam)) {
+            visit(op[id.method], id.value);
+            CallArguments args(op[id.parameters]);
+            auto& current = op[id.currentParam];
+            for (auto* node = args.first(); node != &current; node = node->getNextOrNullptr()) {
+                if (!node) throw "Invalid call parameter cursor";
+                visit(args.operand(*node), id.value);
+            }
+        } else if (&phase == &ops.Call.State.stackPop) {
+            // resolveMethod reads the receiver again for named methods.
+            auto& method = op[id.method];
+            visit(method, id.value);
+            if (&method[id.value].__type__() == &op.w.std.String) {
+                visit(CallArguments(op[id.parameters]).receiver(), id.value);
+            }
+        }
+    } else {
+        auto evaluatingRhs = [&](auto& binary) {
+            return &type == &binary && &phase == &binary.State.activateRhs;
+        };
+        auto evaluatingKey = [&](auto& access) {
+            return &type == &access && &phase == &access.State.activateKey;
+        };
+        if (evaluatingRhs(ops.Add) || evaluatingRhs(ops.Subtract) ||
+            evaluatingRhs(ops.Multiply) || evaluatingRhs(ops.Divide) ||
+            evaluatingRhs(ops.And) || evaluatingRhs(ops.Or) ||
+            evaluatingRhs(ops.Same) || evaluatingRhs(ops.NotSame) ||
+            evaluatingRhs(ops.Equal) || evaluatingRhs(ops.NotEqual) ||
+            evaluatingRhs(ops.LessThan) || evaluatingRhs(ops.LessThanOrEqual) ||
+            evaluatingRhs(ops.GreaterThan) || evaluatingRhs(ops.GreaterThanOrEqual)) {
+            visit(op[id.lhs], id.value);
+        } else if (evaluatingKey(ops.Get) || evaluatingKey(ops.Set) ||
+                   evaluatingKey(ops.Has) || evaluatingKey(ops.Missing) || evaluatingKey(ops.Erase)) {
+            visit(op[id.cell], id.value);
+        } else if (&type == &ops.Set && &phase == &ops.Set.State.activateValue) {
+            visit(op[id.cell], id.value);
+            visit(op[id.key], id.value);
+        }
+    }
+}
+} // namespace
+
 void OpActivator::saveOpState(List& opStates, CellI& op)
 {
-    if (&op == &id.emptyObject) {
-        return;
-    }
-    CellI& type     = op.__type__();
-    Object& opState = *new Object(w, std.op.SavedState);
-
-    opState.set(id.op, op);
-    opState.set(id.state, id.state);
-    opState.set(id.value, op[id.state]);
-    opStates.add(opState);
-    if (op.has(id.status)) {
-        Object& opState = *new Object(w, std.op.SavedState);
-        opState.set(id.op, op);
-        opState.set(id.state, id.status);
-        opState.set(id.value, op[id.status]);
-        opStates.add(opState);
-    }
-    if (op.has(id.previous)) {
-        Object& opState = *new Object(w, std.op.SavedState);
-        opState.set(id.op, op);
-        opState.set(id.state, id.previous);
-        opState.set(id.value, op[id.previous]);
-        opStates.add(opState);
-    }
-    if (&type == &std.op.Call) {
-        if (op[id.method].has(id.value)) {
-            Object& opState = *new Object(w, std.op.SavedState);
-            opState.set(id.op, op);
-            opState.set(id.state, id.method);
-            opState.set(id.value, op[id.method][id.value]);
-            opStates.add(opState);
-        }
-    }
-    if (&type == &std.op.Set || &type == &std.op.Get) {
-        if (op[id.cell].has(id.value)) {
-            Object& opState = *new Object(w, std.op.SavedState);
-            opState.set(id.op, op);
-            opState.set(id.state, id.cell);
-            opState.set(id.value, op[id.cell][id.value]);
-            opStates.add(opState);
-        }
-        if (op[id.key].has(id.value)) {
-            Object& opState = *new Object(w, std.op.SavedState);
-            opState.set(id.op, op);
-            opState.set(id.state, id.key);
-            opState.set(id.value, op[id.key][id.value]);
-            opStates.add(opState);
-        }
-    }
-
-    if (&type == &std.op.Same ||
-        &type == &std.op.NotSame ||
-        &type == &std.op.Equal ||
-        &type == &std.op.NotEqual ||
-        &type == &std.op.LessThan ||
-        &type == &std.op.LessThanOrEqual ||
-        &type == &std.op.GreaterThan ||
-        &type == &std.op.GreaterThanOrEqual ||
-        &type == &std.op.And ||
-        &type == &std.op.Or ||
-        &type == &std.op.Add ||
-        &type == &std.op.Subtract ||
-        &type == &std.op.Multiply ||
-        &type == &std.op.Divide) {
-        Object& opState = *new Object(w, std.op.SavedState);
-        opState.set(id.op, op);
-        opState.set(id.state, id.lhs);
-        opState.set(id.value, op[id.lhs][id.value]);
-        opStates.add(opState);
-    }
-    op.set(id.state, w.std.op.State.ready);
+    visitSuspendedOpState(op, [&](CellI& target, CellI& key) {
+        auto saved = std::make_unique<Object>(w, std.op.SavedState);
+        saved->set(id.target, target);
+        saved->set(id.key, key);
+        if (target.has(key)) saved->set(id.value, target[key]);
+        opStates.add(*saved);
+        saved.release();
+    });
 }
 
-void OpActivator::loadOpState(CellI& opState)
+void OpActivator::loadOpState(CellI& saved)
 {
-    CellI& op    = opState[id.op];
-    CellI& state = opState[id.state];
-    CellI& value = opState[id.value];
-    CellI& type  = op.__type__();
-
-    if ((&type == &std.op.Set || &type == &std.op.Get) && ((&state == &id.cell) || (&state == &id.key))) {
-        op[state].set(id.value, value);
-    } else if ((&type == &std.op.Call) && ((&state == &id.self) || (&state == &id.method) || (&state == &id.stack))) {
-        op[state].set(id.value, value);
-    } else if ((&type == &std.op.Same ||
-        &type == &std.op.NotSame ||
-        &type == &std.op.Equal ||
-        &type == &std.op.NotEqual ||
-        &type == &std.op.LessThan ||
-        &type == &std.op.LessThanOrEqual ||
-        &type == &std.op.GreaterThan ||
-        &type == &std.op.GreaterThanOrEqual ||
-        &type == &std.op.And ||
-        &type == &std.op.Or ||
-        &type == &std.op.Add ||
-        &type == &std.op.Subtract ||
-        &type == &std.op.Multiply ||
-        &type == &std.op.Divide) && (&state == &id.lhs)) {
-        op[state].set(id.value, value);
+    auto& target = saved[id.target];
+    auto& key    = saved[id.key];
+    if (saved.has(id.value)) {
+        target.set(key, saved[id.value]);
     } else {
-        op.set(state, value);
+        target.erase(key);
     }
-//    std::cout << "         set (" << &op << ")" << op.__type__().label() << "[" << state.label() << ":" << value.label() << "]" << std::endl;
 }
 
 } // namespace cells

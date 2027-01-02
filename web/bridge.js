@@ -167,7 +167,7 @@ function project(run){
   if(n.kind==='StackFrame'){
    for(const s of ['method','input','localVars'])update(K[s],links.get(keys[s]),s==='method'?'Function':'Index');
    const saved=listValues(links.get(keys.ops));
-   if(saved.length)calls.push({frame:n.id,recursive:true,frames:Object.fromEntries(saved.filter(op=>getEdge(op,'state')===keys.state).map(op=>[reverse.get(getEdge(op,'op'))||op,{state:nameOf(getEdge(op,'value'))}]))})
+   if(saved.length)calls.push({frame:n.id,records:saved})
   }
   if(['Object','Index','StdIndex'].includes(n.kind)&&!label(typeOf(rid)).startsWith('Map')){
    for(const k of fields(n))if(!links.has(liveId(k))){delete n.links[k];changed.push([n.id,k])}

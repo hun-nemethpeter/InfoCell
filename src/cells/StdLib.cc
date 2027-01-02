@@ -1088,10 +1088,11 @@ void StdLibAst::createOp()
             member("previous", "std::Cell", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
             member("value", "std::Boolean", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.output));
 
+    // The absence of value means the edge was absent at suspension.
     opScope.add<Struct>("SavedState")
         .members(
-            member("op", "Base"),
-            member("state", "std::Cell"),
+            member("target", "std::Cell"),
+            member("key", "std::Cell"),
             member("value", "std::Cell"));
 
     opScope.add<Struct>("SelfBuilders")

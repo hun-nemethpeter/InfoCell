@@ -912,6 +912,218 @@ TEST_F(CellTest, MethodReleasesStackOnParameterError)
     EXPECT_EQ(&receiver.method(name, { id.input, _3_ }), &_6_);
 }
 
+namespace {
+struct StateProbe : OpActivator
+{
+    using OpActivator::OpActivator;
+    using OpActivator::loadOpState;
+    using OpActivator::saveOpState;
+};
+} // namespace
+
+TEST_F(CellTest, SuspendedOperandsByPhase)
+{
+    auto& ops = std.op;
+    auto check = [&](CellI& type, CellI& phase, CellI& firstKey, CellI& secondKey, int completed) {
+        SCOPED_TRACE(phase.label());
+        Object op(w, type), first(w, ops.Var), second(w, ops.Var);
+        op.set(id.state, phase);
+        op.set(firstKey, first);
+        op.set(secondKey, second);
+        // An operand can still have a cached value from an earlier invocation.
+        first.set(id.value, _1_);
+        second.set(id.value, _2_);
+        StateProbe probe(op);
+        List records(w, ops.SavedState);
+        probe.saveOpState(records, op);
+        op.set(id.state, ops.State.ready);
+        op.set(id.previous, id.emptyObject);
+        first.set(id.value, _3_);
+        second.set(id.value, _4_);
+        int count = 0;
+        for (auto& saved : records) {
+            EXPECT_EQ(&saved.__type__(), &ops.SavedState);
+            probe.loadOpState(saved);
+            delete &saved;
+            ++count;
+        }
+        records.clear();
+        EXPECT_EQ(count, 2 + completed);
+        EXPECT_EQ(&op[id.state], &phase);
+        EXPECT_FALSE(op.has(id.previous));
+        EXPECT_EQ(&first[id.value], completed >= 1 ? &_1_ : &_3_);
+        EXPECT_EQ(&second[id.value], completed >= 2 ? &_2_ : &_4_);
+    };
+    auto binary = [&](auto& type) {
+        check(type, type.State.activateLhs, id.lhs, id.rhs, 0);
+        check(type, type.State.activateRhs, id.lhs, id.rhs, 1);
+    };
+    binary(ops.Add);
+    binary(ops.Subtract);
+    binary(ops.Multiply);
+    binary(ops.Divide);
+    binary(ops.And);
+    binary(ops.Or);
+    binary(ops.Same);
+    binary(ops.NotSame);
+    binary(ops.Equal);
+    binary(ops.NotEqual);
+    binary(ops.LessThan);
+    binary(ops.LessThanOrEqual);
+    binary(ops.GreaterThan);
+    binary(ops.GreaterThanOrEqual);
+
+    auto access = [&](auto& type) {
+        check(type, type.State.activateCell, id.cell, id.key, 0);
+        check(type, type.State.activateKey, id.cell, id.key, 1);
+    };
+    access(ops.Get);
+    access(ops.Set);
+    access(ops.Has);
+    access(ops.Missing);
+    access(ops.Erase);
+    check(ops.Set, ops.Set.State.activateValue, id.cell, id.key, 2);
+}
+
+TEST_F(CellTest, SuspendedCallArguments)
+{
+    auto& ops = std.op;
+    auto& firstArg = static_cast<Map&>(getStruct("test::TestStruct")[id.methods]).getValue(w.name("firstArg"));
+    Object args(w, firstArg[id.parametersType]);
+    Object call(w, ops.Call), method(w, ops.Var), receiver(w, ops.Var), a(w, ops.Var), b(w, ops.Var);
+    args.set(id.self, receiver);
+    args.set(w.name("a"), a);
+    args.set(w.name("b"), b);
+    auto& cursor = args.membersList()[id.last];
+    ASSERT_EQ(&cursor[id.value][id.key], &w.name("b"));
+    call.set(id.method, method);
+    call.set(id.parameters, args);
+    StateProbe probe(call);
+    auto suspend = [&](CellI& phase) {
+        call.set(id.state, phase);
+        method.set(id.value, w.name("firstArg"));
+        receiver.set(id.value, _1_);
+        a.set(id.value, _2_);
+        b.set(id.value, _3_);
+        List records(w, ops.SavedState);
+        probe.saveOpState(records, call);
+        call.erase(id.currentParam);
+        method.erase(id.value);
+        receiver.erase(id.value);
+        a.erase(id.value);
+        b.set(id.value, _4_);
+        for (auto& saved : records) {
+            probe.loadOpState(saved);
+            delete &saved;
+        }
+        records.clear();
+    };
+
+    // During method evaluation there is no argument cursor yet.
+    suspend(ops.Call.State.activateParameters);
+    EXPECT_FALSE(method.has(id.value));
+    EXPECT_FALSE(receiver.has(id.value));
+    call.set(id.currentParam, cursor);
+    suspend(ops.Call.State.activateParameters);
+    EXPECT_EQ(&call[id.currentParam], &cursor);
+    EXPECT_EQ(&method[id.value], &w.name("firstArg"));
+    EXPECT_EQ(&receiver[id.value], &_1_);
+    EXPECT_EQ(&a[id.value], &_2_);
+    EXPECT_EQ(&b[id.value], &_4_);
+
+    // Only the method and receiver are needed to resolve a named call on return.
+    call.erase(id.currentParam);
+    suspend(ops.Call.State.stackPop);
+    EXPECT_EQ(&method[id.value], &w.name("firstArg"));
+    EXPECT_EQ(&receiver[id.value], &_1_);
+    EXPECT_FALSE(a.has(id.value));
+    EXPECT_EQ(&b[id.value], &_4_);
+}
+
+TEST_F(CellTest, SuspendedCallStepAndActivate)
+{
+    Object receiver(w, getStruct("test::TestStruct"));
+    auto& methods = static_cast<Map&>(receiver.__type__()[id.methods]);
+    auto compare = [&](const char* name, CellI& expected, bool nestedArgument) {
+        SCOPED_TRACE(name);
+        auto& fn = static_cast<Object&>(methods.getValue(w.name(name)));
+        auto prepare = [&] {
+            fn.createSelfStack();
+            auto& args = fn[id.stack][id.value][id.input];
+            args.set(id.self, receiver);
+            args.set(id.input, _3_);
+        };
+        prepare();
+        auto& root = fn[id.stack];
+        OpActivator runner(fn);
+        int steps = 0;
+        bool sawFrame = false, sawCursor = false;
+        while (!runner.finished() && steps < 2000) {
+            runner.step();
+            ++steps;
+            // Inspect the new frame on entry, before the function body runs.
+            if (&runner.current() != &fn || &runner.previous().__type__() != &std.op.Call) continue;
+            auto& frame = fn[id.stack][id.value];
+            EXPECT_TRUE(frame.has(id.ops));
+            for (auto& record : frame[id.ops]) {
+                EXPECT_EQ(&record.__type__(), &std.op.SavedState);
+                auto& target = record[id.target];
+                auto& key = record[id.key];
+                if (&key == &id.state) EXPECT_EQ(&target[id.state], &std.op.State.ready);
+                if (&key == &id.currentParam) {
+                    EXPECT_FALSE(target.has(id.currentParam));
+                    if (record.has(id.value)) {
+                        EXPECT_EQ(&record[id.value][id.value][id.key], &w.name("b"));
+                        sawCursor = true;
+                    }
+                }
+            }
+            sawFrame = true;
+        }
+        ASSERT_TRUE(runner.finished());
+        EXPECT_TRUE(sawFrame);
+        EXPECT_EQ(sawCursor, nestedArgument);
+        EXPECT_EQ(&fn[id.stack], &root);
+        EXPECT_FALSE(root.has(id.next));
+        EXPECT_EQ(&fn[id.value], &expected);
+        Object::clearStack(fn);
+
+        const int before = CellI::s_constructed - CellI::s_destructed;
+        for (int i = 0; i < 3; ++i) {
+            prepare();
+            auto start = w.ap.m_time.value();
+            fn();
+            EXPECT_EQ(w.ap.m_time.value() - start, steps);
+            EXPECT_EQ(&fn[id.value], &expected);
+            Object::clearStack(fn);
+            EXPECT_FALSE(fn.has(id.stack));
+        }
+        EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+    };
+    compare("factorialLeft", _6_, false);
+    compare("nestedArg", _3_, true);
+}
+
+TEST_F(CellTest, RecursiveCallInLeftOperand)
+{
+    Object receiver(w, getStruct("test::TestStruct"), "receiver");
+    auto& method = w.name("factorialLeft");
+    // The suspended multiply has no left result until this call returns.
+    EXPECT_EQ(&receiver.method(method, { id.input, _3_ }), &_6_);
+    EXPECT_EQ(&receiver.method(method, { id.input, _5_ }), &w.pools.numbers.get(120));
+    EXPECT_FALSE(static_cast<Map&>(receiver.__type__()[id.methods]).getValue(method).has(id.stack));
+}
+
+TEST_F(CellTest, RecursiveCallInLaterArgument)
+{
+    Object receiver(w, getStruct("test::TestStruct"), "receiver");
+    auto& method = w.name("nestedArg");
+    // firstArg(n, nestedArg(n - 1)) must receive this invocation's n.
+    EXPECT_EQ(&receiver.method(method, { id.input, _2_ }), &_2_);
+    EXPECT_EQ(&receiver.method(method, { id.input, _4_ }), &_4_);
+    EXPECT_FALSE(static_cast<Map&>(receiver.__type__()[id.methods]).getValue(method).has(id.stack));
+}
+
 TEST_F(CellTest, RecursiveCall)
 {
     auto& TestStruct = getStruct("test::TestStruct");

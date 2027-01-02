@@ -140,8 +140,6 @@ public:
             if (cell->has(*key) && &(*cell)[*key] == previous) continue;
             if (previous) {
                 cell->set(*key, *previous);
-                if (key == &k.value && &cell->__type__() == &w.std.op.Get)
-                    w.registry.cacheGet(*cell, *previous);
             } else if (cell->has(*key)) {
                 cell->erase(*key);
             }

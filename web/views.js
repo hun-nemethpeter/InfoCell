@@ -13,7 +13,7 @@ function summaryView(id){
 function collectionView(id){
  const list=getEdge(id,'list')||getEdge(id,'value')||id;
  const items=listValues(list,40);
- return props(list,['size','first','last'])+'<div class="items">'+items.map((v,i)=>'<div><small>'+i+'</small> '+(getEdge(v,'key')?props(v,['key','value']):jump(v))+'</div>').join('')+'</div>'
+ return props(list,['size','first','last'])+'<div class="items">'+items.map((v,i)=>'<div><small>'+i+'</small> '+(label(typeOf(v))==='op::SavedState'?jump(v,'SavedState')+' '+typeView(v):getEdge(v,'key')?props(v,['key','value']):jump(v))+'</div>').join('')+'</div>'
 }
 registerView(['List','Map','Set'],collectionView);
 registerView(['TrieMap'],id=>props(id,['rootNode','list'])+collectionView(id));
@@ -21,6 +21,8 @@ registerView(['ToolFinder'],id=>props(id,['tools',...finderIndexes]));
 registerView(['TrieMapNode'],id=>props(id,['parent','children','data'])||L('Üres gyökér','Empty root'));
 registerView(['ToolEntry'],id=>props(id,['tool','effect','builders','solver']));
 registerView(['ListNode'],id=>props(id,['previous','value','next']));
+registerView(['op::SavedState'],id=>props(id,['target','key'])+
+ (getEdge(id,'value')?props(id,['value']):'<span class="prop">'+L('Hiányzó él','Absent edge')+'</span>'));
 registerView(['StackFrame'],id=>props(id,['method','input','localVars','ops']));
 registerView(['Number','Boolean','String','Char'],id=>'<strong class="scalar">'+esc(nameOf(id))+'</strong> '+props(id,['size','sign','value']));
 registerView(['Struct','Enum','Class','Type'],id=>props(id,['name','members','methods','values','fullyQualifiedName']));
