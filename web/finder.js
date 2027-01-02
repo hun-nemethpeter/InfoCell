@@ -70,6 +70,7 @@ function showToolFinder(){
     <div class="tfSource">
      <label for="tfInput">${L('Bemenet','Input')}</label>
      <select id="tfInput"></select>
+     <button id="tfEdit" class="outline">${icon('edit',15)}AST / OP</button>
      <button id="tfInputCell" class="outline" aria-label="${L('Bemeneti sejt','Input cell')}">${icon('box',16)}</button>
     </div>
     <div class="tfCommands">
@@ -122,12 +123,13 @@ function showToolFinder(){
    const el=document.createElement('optgroup');
    el.label=title;
    for(const item of items){
-    const text=item.tool?nameOf(item.tool)+' · '+nameOf(typeOf(item.id)):nameOf(item.id);
+    const text=item.tool?nameOf(item.tool)+' · '+nameOf(typeOf(item.id)):session.studio?.titles.get(item.id)||nameOf(item.id);
     el.append(new Option(text+'  #'+item.id,item.id))
    }
    input.append(el)
   }
   group(L('Eszközleírások','Tool descriptions'),inputs.filter(i=>i.source===kind));
+  group('AST / OP',inputs.filter(i=>i.source==='studio'&&(kind!=='solvers'||i.equation)));
   group(L('Példák','Examples'),inputs.filter(i=>i.source==='sample'&&(kind!=='solvers'||i.equation)));
   if(kind!=='solvers')group(L('Szerkesztett program','Editor program'),inputs.filter(i=>i.source==='editor'));
   const preferred=kind==='consequences'?'op::Set':'op::Get';
@@ -147,7 +149,7 @@ function showToolFinder(){
   $('tfBefore').disabled=$('tfAfter').disabled=!state.comparison;
   $('tfBefore').setAttribute('aria-pressed',before);
   $('tfAfter').setAttribute('aria-pressed',!!state.comparison&&!before);
-  input.disabled=before;
+  $('tfEdit').disabled=input.disabled=before;
   const hint=before?L('Az előző állapotot látod. Az Utána gombbal térhetsz vissza.','Viewing the previous state. Select After to return.') :
    empty?L('Előbb regisztrálj eszközöket a Következmények vagy az Önépítők fülön.','Register tools under Consequences or Self-builders first.') :
    solver?L('A Register a felvett eszközökből állítja elő a megoldókat. A Match a kiválasztott egyenletet keresi.','Register derives solvers from the registered tools. Match looks up the selected equation.') :
@@ -387,7 +389,8 @@ function showToolFinder(){
   const b=e.target.closest('button');
   if(!b||busy)return;
   const d=b.dataset;
-  if(d.action)operate(d.action);
+  if(b.id==='tfEdit')openStudio(currentInput());
+  else if(d.action)operate(d.action);
   else if(b.id==='tfBefore'||b.id==='tfAfter')present(b.id==='tfBefore');
   else if(d.use){
    input.value=d.use;

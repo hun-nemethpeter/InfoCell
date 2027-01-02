@@ -1,4 +1,5 @@
 #include "Finder.h"
+#include "Studio.h"
 #include <optional>
 #include "arc/Task.h"
 #include "cells/Compiler.h"
@@ -26,7 +27,8 @@ struct Engine {
     };
     std::unique_ptr<TestLibrary> tests;
     // Keep standalone finders alive in this World, independently of the editor program.
-    FinderLab finderLab{w};
+    Studio studio{w};
+    FinderLab finderLab{w, studio.pixel, studio.x};
     std::vector<std::unique_ptr<ToolFinder>> finders;
     Id id(CellI& c) { return w.registry.id(&c); }
 
@@ -170,6 +172,8 @@ struct Engine {
         if (req.contains("build")){
             program=std::make_unique<Program>(w);
             program->build(req.at("build"));
+            out["studioTypes"] = studio.schema(*program);
+            out["studioRefs"] = studio.programReferences();
             out["aliases"]=program->aliases;
             for(auto& [key,v]:program->types) out["types"][key]=id(*v);
             for(auto& key:req.at("keys"))out["keys"][key.get<std::string>()]=id(w.name(key));
@@ -177,6 +181,7 @@ struct Engine {
         }
         if(req.contains("task")) out["taskRoot"]=importTask(req);
         if(req.contains("tests"))out["tests"]=checks();
+        if (req.contains("studio")) out["studioResult"] = studio.run(req.at("studio"));
         if (req.value("createToolFinder", false)) {
             auto finder = std::make_unique<ToolFinder>(w);
             finder->label("ToolFinder " + std::to_string(finders.size() + 1));
@@ -188,8 +193,11 @@ struct Engine {
         if(req.contains("steps"))out["run"]=program->advance(req.at("steps"),req.value("frame",false));
         std::vector<ToolFinder*> libraries{ &w.stdLib().toolFinder(), &w.arcLib().toolFinder() };
         if (tests) libraries.push_back(&tests->lib.toolFinder());
-        if (req.contains("finder") || req.value("snapshot", true))
+        if (studio.library) libraries.push_back(&studio.library->toolFinder());
+        if (req.contains("finder") || req.value("snapshot", true)) {
             out["finderInputs"] = finderLab.inputs(program.get(), libraries);
+            for (const auto& item : studio.inputs) out["finderInputs"].push_back(item);
+        }
         if (req.contains("finder"))
             out["finderResult"] = finderLab.run(req.at("finder"), out.at("finderInputs"));
         if(req.value("snapshot",true)){
@@ -207,6 +215,7 @@ struct Engine {
             out["typeKey"]=id(w.id.__type__);
             out["finderType"] = id(w.std.ToolFinder);
             out["libraries"] = { id(w.stdLib()), id(w.arcLib()) };
+            if (studio.library) out["libraries"].push_back(id(*studio.library));
             if (tests) out["libraries"].push_back(id(tests->lib));
         }
         return out;

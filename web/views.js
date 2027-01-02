@@ -82,6 +82,13 @@ async function openExplorer(local,requested){
   const totals=()=>{$('totals').textContent=numberText(session.stats.cells)+L(' sejt · ',' cells · ')+numberText(session.stats.edges)+L(' él',' edges')};
   function show(){
    $('cellDetail').innerHTML=viewDetail(id);
+   if(session.studio?.records.has(id)){
+    const edit=document.createElement('button');
+    edit.id='editStudioCell';edit.className='outline';
+    edit.innerHTML=icon('edit',15)+'AST / OP';
+    edit.onclick=()=>openStudio(null,id);
+    $('cellDetail').querySelector('.entity').append(edit)
+   }
    $('prior').disabled=!back.length;
    $('cellDetail').scrollTop=0;
    for(const b of dlg.querySelectorAll('[data-list]'))b.classList.toggle('picked',Number(b.dataset.list)===id)

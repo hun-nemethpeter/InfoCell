@@ -14,4 +14,10 @@ Az InfoCellben egy él kulcsa és célja is egy-egy sejt. A példában a **csúc
 
 A **Sejtböngészőben** nyisd meg a két célsejtet, és hasonlítsd össze az azonosítójukat. A környíllal újrakezdheted a példát.
 
+## Get kifejezés szerkesztése
+
+Nyisd meg a gráf feletti **AST / OP** szerkesztőt. A kezdő fa a `pixel.green = 5` kifejezést mutatja. Írd át a számot, majd kattints a **compileAsPrompt** gombra. Az OP fülön megjelenik az `op::Equal` sejt, amelynek `lhs` bemenete az `op::Get` sejtre mutat. A **ToolFinder** gombbal ezt a kifejezést adhatod át bemenetként.
+
+Ha a függvényparaméterek kiolvasása érdekel, az **AST** fül **Minták** listájában válaszd a **Block · If · Erase** példát, majd kattints a **compile** gombra. Nyisd ki az egyik összecsukott `Get` ágat, és kövesd a veremkereten át vezető útvonalat.
+
 Következő példa → [Függvényhívás és verem](./call.md)

@@ -132,6 +132,65 @@ async function run(){
  assert.deepEqual(list(ed,ed(editorPair,'key')),editorKey);
  assert(send({stability:true}).stable);
  console.log('PASS · Serialize, Register, Match, captures, self-builders, solvers and editor inputs');
+ // Compare hand-built operations with the output of both real compiler entry points.
+ const leaf=(kind,value)=>({kind,value,args:[]}),node=(kind,...args)=>({kind,args});
+ const num=v=>leaf('Number',v),param=v=>leaf('Parameter',v);
+ const getPixel=node('Get',leaf('Object','pixel'),leaf('Key','green'));
+ const fact=node('Equal',getPixel,num(5));
+ const create=(action,tree,snapshot=false)=>send({studio:{action,tree},snapshot,stability:snapshot}).studioResult;
+ const reject=(action,tree)=>assert(JSON.parse(e.request(JSON.stringify({studio:{action,tree}}))).error);
+ assert.deepEqual(editor.studioTypes.Equal,[{ast:'self',op:'lhs'},{ast:'other',op:'rhs'}]);
+ assert.deepEqual(editor.studioTypes.Set.map(f=>f.op),['cell','key','value']);
+ reject('compile',leaf('UnknownVar','X'));
+ reject('compileAsPrompt',node('Return'));
+ reject('compileAsPrompt',param('x'));
+ reject('op',node('Get',num(1)));
+ reject('op',num(2147483648));
+ reject('op',leaf('Reference',existing[0]));
+ reject('op',leaf('Key','🙂'));
+ reject('compile',param('__type__'));
+ const sourceCell=ed(ed(getInput.id,'cell'),'value');
+ assert(editor.studioRefs.includes(sourceCell));
+ const liveRef=create('compileAsPrompt',node('Get',leaf('Reference',sourceCell),leaf('Key','érték')));
+ reject('op',leaf('FunctionRef',existing[0]));
+ reject('compile',node('Block'));
+ const source=create('ast',fact);
+ const hand=create('op',fact);
+ const prompt=create('compileAsPrompt',fact);
+ const compiled=create('compile',fact);
+ assert.equal(compiled.ast,source.ast);
+ assert.equal(prompt.ast,source.ast);
+ const block=node('Block',node('If',node('Not',node('Has',param('index'),param('key'))),node('Return')),
+  node('Erase',param('index'),param('key')));
+ const body=create('compile',block);
+ const branch=create('op',node('If',leaf('Bool',true),num(2),num(-3)));
+ const eq=create('compileAsPrompt',node('Equal',node('Add',leaf('UnknownVar','X'),num(2)),num(5)));
+ const snapshot1=send({stability:true});
+ const {edge:field,label:caption}=graph(snapshot1);
+ const type=id=>caption(e.snapshot()[e.snapshot()[id]+1]);
+ assert.equal(field(field(liveRef.op,'cell'),'value'),sourceCell);
+ assert.equal(type(source.ast),'ast::Call');
+ assert.equal(field(field(source.ast,'method'),'name'),editor.types.Equal);
+ assert.equal(type(field(body.op,'input')),'op::Activate');
+ assert.equal(field(field(body.op,'input'),'parent'),body.op);
+ assert.equal(type(field(field(body.op,'input'),'input')),'op::If');
+ assert.equal(type(field(field(field(body.op,'input'),'next'),'input')),'op::Erase');
+ assert.equal(field(compiled.function,'op'),compiled.op);
+ assert.equal(caption(field(field(branch.op,'else'),'value')),'-3');
+ assert(!body.finder&&!branch.finder&&!source.op);
+ assert(snapshot1.finderInputs.some(i=>i.id===eq.op&&i.equation));
+ for(const item of [hand,prompt,compiled]){
+  assert(item.finder);
+  assert.equal(type(item.op),'op::Equal');
+  assert.equal(field(field(item.op,'rhs'),'value'),field(field(green5,'rhs'),'value'));
+  assert.equal(field(field(field(item.op,'lhs'),'cell'),'value'),field(field(field(green5,'lhs'),'cell'),'value'));
+ }
+ assert.deepEqual(create('compile',fact),compiled);
+ assert.equal(send({stability:true}).stats.cells,snapshot1.stats.cells);
+ assert.deepEqual(output(operation('serialize',hand.op)),output(operation('serialize',prompt.op)));
+ const studioMatch=operation('match',compiled.op,'knowledge');
+ assert.equal(graph(studioMatch).edge(output(studioMatch)[0],'effect'),green5);
+ console.log('PASS · AST / OP, compile, compileAsPrompt, shared literals, controls and validation');
  for(const key of Object.keys(samples.demos).filter(k=>k!=='blank')){
   const cmd=program(key);
   if(key==='recursion'){cmd.frame=true;cmd.stability=true}

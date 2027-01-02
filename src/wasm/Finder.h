@@ -10,8 +10,6 @@ class FinderLab
     using Kind = ToolFinder::DescriptionKind;
     World& w;
     ID& k;
-    Object pixel;
-    Object x;
     std::vector<std::unique_ptr<Object>> examples;
     std::unique_ptr<List> output;
     std::map<Id, int> exploredToolCounts;
@@ -55,8 +53,8 @@ class FinderLab
     }
 
 public:
-    explicit FinderLab(World& world)
-        : w(world), k(w.id), pixel(w, w.arc.Color, "pixel"), x(w, w.std.Number, "X")
+    FinderLab(World& world, CellI& pixel, CellI& x)
+        : w(world), k(w.id)
     {
         auto& object = make<Op::ConstVar>(pixel);
         auto& green = make<Op::ConstVar>(k.green);

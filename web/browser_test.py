@@ -131,6 +131,81 @@ with sync_playwright() as pw:
         page.set_viewport_size({"width": 1380, "height": 900})
         print(lang, "PASS ToolFinder, Serialize, Register, Match, before/after, cell navigation", flush=True)
 
+        # Build a tree from scratch, compile the actual parameter access graph,
+        # then edit a prompt in place without replacing the selected World.
+        page.click("#studioOpen")
+        page.wait_for_selector("#stTree .stCell")
+        assert page.inner_text("#stExpr") == "pixel.green = 5"
+        page.click("#stNew")
+        assert page.is_disabled("#stCompile") and page.is_disabled("#stPrompt")
+        page.select_option('[data-type="r"]', "Add")
+        page.fill('[data-literal="r.1"]', "-12")
+        page.select_option("#stWrap", "Multiply")
+        assert page.inner_text("#stExpr") == "0 + (-12 × 0)", page.inner_text("#stExpr")
+        page.click("#stUndo")
+        assert page.inner_text("#stExpr") == "0 + -12"
+        page.click("#stRedo")
+        page.select_option("#stSample", "remove")
+        assert page.is_disabled("#stPrompt") and page.is_enabled("#stCompile")
+        page.click("#stCompile")
+        wait()
+        assert page.get_attribute("#stOp", "aria-pressed") == "true", page.inner_text("#stMessage")
+        assert "op::Function" in page.inner_text("#stResult")
+        assert page.locator("#stFinder").count() == 0
+        assert page.locator("#stTree .stSummary").count() == 4
+        page.locator("#stTree .stSummary").first.click()
+        assert page.locator("#stTree .stSummary").count() == 3
+        assert page.locator("#stTree [data-kind=FunctionRef]").count() == 1
+        page.click("#stAst")
+        page.select_option("#stSample", "query")
+        assert page.is_disabled("#stCompile") and page.is_enabled("#stPrompt")
+        page.select_option('[data-type="r.1"]', "Number")
+        page.fill('[data-literal="r.1"]', "19")
+        assert page.inner_text("#stExpr") == "pixel.green = 19"
+        page.click("#stPrompt")
+        wait()
+        assert page.locator("#stTree .stSlot").all_text_contents() == ["lhs", "cell", "key", "rhs"]
+        assert page.input_value('[data-literal="r.1"]') == "19"
+        page.fill('[data-literal="r.1"]', "23")
+        assert not page.locator("#stFinder").count()
+        page.click("#stBuild")
+        wait()
+        built = page.evaluate("session.studioResult.op")
+        page.click("#stFinder")
+        assert int(page.input_value("#tfInput")) == built
+        assert "pixel.green = 23" in page.inner_text("#tfInput option:checked")
+        assert page.input_value("#tfInstance") == standard
+        page.select_option("#tfInstance", empty)
+        page.click('#tfIndexes [data-index="knowledge"]')
+        operation("Register")
+        operation("Match")
+        assert page.locator("#tfResult [data-hit]").count() == 1
+        page.click("#tfEdit")
+        page.click("#stAst")
+        assert page.inner_text("#stExpr") == "pixel.green = 19"
+        page.click("#stImport")
+        assert page.inner_text("#stExpr") == "pixel.green = 23"
+        page.set_viewport_size({"width": 390, "height": 838})
+        page.click("#stFit")
+        assert page.evaluate("$('studio').scrollWidth <= $('studio').clientWidth")
+        page.click("#stOp")
+        page.locator("#stResult [data-explore]").last.click()
+        assert f"#{built}" in page.inner_text("#cellDetail")
+        page.click("#editStudioCell")
+        assert page.inner_text("#stExpr") == "pixel.green = 23"
+        page.set_viewport_size({"width": 1380, "height": 900})
+        page.select_option("#stSample", "sum")
+        page.click("#stBuild")
+        wait()
+        page.click("#stCanvas")
+        page.click("#yes")
+        page.click("#fast")
+        wait()
+        assert page.evaluate("target(g,current(),'value').num===3")
+        page.keyboard.press("Control+z")
+        page.wait_for_function("current().kind==='Get'")
+        print(lang, "PASS AST / OP, editing, both compilers, ToolFinder handoff and activation", flush=True)
+
         page.click("#step")
         wait()
         assert page.evaluate("runtime.count===1 && !runtime.done")

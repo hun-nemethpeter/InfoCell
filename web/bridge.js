@@ -9,10 +9,11 @@ function engineStatus(){
   'Wasm · '+numberText(stats.cells)+L(' sejt',' cells');
  $('engineText').title=failure||'C++ · Emscripten / Embind · Web Worker'+(stats?' · '+numberText(stats.edges)+L(' él',' edges'):'');
  $('browse').innerHTML=icon('layers',15)+L('Sejtböngésző','Cell browser');
- $('finderOpen').disabled=executing||!!(session&&waiting.size);
+ $('studioOpen').disabled=$('finderOpen').disabled=executing||!!(session&&waiting.size);
  $('arcOpen').disabled=!!pending()||executing;
 }
 function initEngine(){
+ $('studioOpen').onclick=()=>openStudio();
  $('finderOpen').onclick=openToolFinder;
  $('browse').onclick=()=>openExplorer(selected);
  $('arcOpen').onclick=()=>{stop();controls();openArc()};
