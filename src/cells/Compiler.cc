@@ -90,6 +90,7 @@ void Compiler::compile(Library& library)
     try {
         compile(library.scope());
     } catch (...) {
+        m_declaredMethods.clear();
         clearResolutionState();
         m_libraryPtr    = previousLibrary;
         m_toolFinderPtr = previousToolFinder;
@@ -122,6 +123,7 @@ Library& Compiler::compile(Ast::Scope& scope)
 
     // The actual compilation
     compileInstructionsInScope(scope, resolvedScope);
+    m_declaredMethods.clear();
     compileDescriptionInScope(scope, resolvedScope);
 
     m_libraryPtr->set(id.scope, scope);
@@ -738,18 +740,7 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
             return w.ast.new_(resolvedObjectType);
         }
     } else if (&ast.__type__() == &std.ast.Call) {
-        Ast::Base* retPtr = nullptr;
-#if 0
-            Ast::StructBase& astStruct = *astStructPtr;
-            CellI& compiledStruct      = astStruct[id.compiledStruct];
-            if (&compiledStruct == &std.Index) {
-            } else {
-                CellI& resolvedSelf = resolve(ast[id.self]);
-//                CellI& selfType     = resolvedSelf[id.type];
-            }
-#endif
-        retPtr = &w.ast.call(ast[id.method]);
-        Ast::Base& ret = *retPtr;
+        auto& ret = w.ast.call(ast[id.method]);
         if (ast.has(id.parameters)) {
             auto& newParameters = *new List(w, std.ast.Parameter);
             for (CellI& parameter : ast[id.parameters]) {
@@ -869,6 +860,7 @@ Ast::Struct& Compiler::resolveTypesInStruct(Ast::Struct& astStruct)
             ret.addMethod(resolvedAstFunction, Ast::StructBase::ParameterModification::NoChange);
             TRACE(compileStruct, "    {};", shortFunctionName(resolvedAstFunction));
         }
+        if (compiledStructPtr->has(id.incomplete)) m_declaredMethods[compiledStructPtr] = &ret.methods();
     }
 
     TRACE(compileStruct, "}");
@@ -951,6 +943,7 @@ Ast::Enum& Compiler::resolveTypesInEnum(Ast::Enum& astEnum)
             ret.addMethod(resolvedAstFunction, Ast::StructBase::ParameterModification::NoChange);
             TRACE(compileStruct, "    {};", shortFunctionName(resolvedAstFunction));
         }
+        if (compiledStructPtr->has(id.incomplete)) m_declaredMethods[compiledStructPtr] = &ret.methods();
     }
 
     TRACE(compileStruct, "}");
@@ -2320,78 +2313,7 @@ CellI& Compiler::compileInstructionsInFunctionAst(Ast::Function& astFunction, Ce
 
         return retOp;
     } else if (&ast.__type__() == &std.ast.Call) {
-        CellI& selfType   = ast[id.parameters][id.first][id.value];
-        CellI& astMethod  = ast[id.method];
-        auto& astMethodId = astMethod[id.value];
-#if 1
-        bool checked = false;
-        // New<T>.constructor(...)
-        std::stringstream ss;
-#if 0
-        if (&astCell.__type__() == &std.ast.Get && &astCell[id.cell].__type__() == &std.ast.Cell && &astCell[id.cell][id.value].__type__() == &std.op.Block) {
-            auto& opBlock    = astCell[id.cell][id.value];
-            auto& opBlockAst = opBlock[id.ast];
-            if (&opBlockAst.__type__() == &std.ast.New) {
-                auto& astObjectTypeStruct = opBlockAst[id.objectType];
-                checkMethodCall(astObjectTypeStruct, astMethodId);
-                checked = true;
-            }
-            // var_xxx.call(...)
-        } else if (&astCell.__type__() == &std.ast.Get && &astCell[id.cell].__type__() == &std.ast.Var) {
-            auto& astVar = astCell[id.cell];
-            ss << "In " << astVar.label() << " ";
-            // m_xxx.method(...)
-        } else
-#endif
-        if (&selfType.__type__() == &std.ast.Member) {
-            auto& astMemberId = selfType[id.key];
-            if (&astMemberId == &id.__type__) {
-                auto& stdScope = w.globalScope.getItem<Ast::Scope>("std");
-                auto& type     = stdScope.getItem<Ast::Struct>("Struct");
-                checkMethodCall(type, astMethodId);
-                checked = true;
-            } else {
-                auto& astMembers = static_cast<Map&>(selfType[id.members]);
-                if (astMembers.hasKey(astMemberId)) {
-                    auto& member = astMembers.getValue(astMemberId);
-                    auto& type   = member[id.type];
-                    checkMethodCall(type, astMethodId);
-                    checked = true;
-                } else {
-                    panic("Unknown member name!");
-                }
-            }
-        } else if (&selfType.__type__() == &std.ast.Self) {
-            auto& paramsMap   = static_cast<Map&>(function[id.parameters]);
-            auto& astSelfType = paramsMap.getValue(id.self)[id.type];
-            checkMethodCall(astSelfType, astMethodId);
-            checked = true;
-        } else if (&selfType.__type__() == &std.ast.Parameter && selfType.missing(id.value)) {
-            // if the value is missing we referencing a parameter from the parent function
-            // if the value is filled, we just pass the value, so nothing to check
-            auto& parameterName         = selfType[id.key];
-            CellI* astFunctionParameter = nullptr;
-            for (CellI& parameterKV : function[id.ast][id.parameters]) {
-                CellI& parameter = parameterKV[id.value];
-                CellI& key       = parameter[id.name];
-                if (&key == &parameterName) {
-                    astFunctionParameter = &parameter;
-                    break;
-                }
-            }
-            if (astFunctionParameter) {
-                CellI& parameter       = *astFunctionParameter;
-                auto& astParameterType = parameter[id.type];
-                checkMethodCall(astParameterType, astMethodId);
-                checked = true;
-            } else {
-                panic("Unknown parameter name!");
-            }
-        }
-        if (!checked) {
-            WARN(compileStruct, "{} Unchecked method call {} in {}", ss.str(), astMethodId.label(), function.label());
-        }
-#endif
+        checkMethodCall(ast);
         Object& retOp = *new Object(w, std.op.Call);
         retOp.set(id.ast, ast);
         retOp.set(id.state, std.op.State.ready);
@@ -2413,32 +2335,48 @@ CellI& Compiler::compileInstructionsInFunctionAst(Ast::Function& astFunction, Ce
     panic("Unknown function AST!");
 }
 
-void Compiler::checkMethodCall(CellI& astType, CellI& astMethodId)
+// The argument list contains parameter initializers. Only the value of
+// the one keyed by self is the receiver, regardless of argument order.
+static CellI& methodReceiver(CellI& call)
 {
-    CellI* typePtr  = nullptr;
-    Map* methodsPtr = nullptr;
-    if (astType.isA(std.ast.ConstVar)) {
-        auto& cellValue = astType[id.value];
-        typePtr         = &cellValue;
-        methodsPtr      = &static_cast<Map&>(cellValue[id.methods]);
-    } else if (astType.isA(std.ast.Struct)) {
-        typePtr    = &astType;
-        methodsPtr = &static_cast<Map&>(astType[id.methods]);
-    } else if (astType.isA(std.ast.ResolvedType)) {
-        typePtr    = &astType[id.compiled];
-        methodsPtr = &static_cast<Map&>(astType[id.ast][id.methods]);
-    } else {
-        panic("Unexpected AST type");
+    auto& id = call.w.id;
+    if (call.has(id.parameters)) {
+        for (auto& argument : call[id.parameters]) {
+            if (&argument[id.key] == &id.self) return argument[id.value];
+        }
     }
-    CellI& type = *typePtr;
-    if (&type.__type__() != &std.ast.Struct && &type.__type__() != &std.Struct && type.label() != "Struct") {
-        panic("Resolved type must be a type!");
+    throw std::invalid_argument("A method call requires a self argument");
+}
+
+void Compiler::checkMethodCall(CellI& call)
+{
+    auto& method = call[id.method];
+    // Only a string target names a method. Direct calls need no receiver.
+    if (&method.__type__() != &std.ast.ConstVar || &method[id.value].__type__() != &std.String) return;
+
+    auto& receiver = methodReceiver(call);
+    auto& kind     = receiver.__type__();
+    CellI* type    = nullptr;
+    if (&kind == &std.ast.Member) {
+        // Index.__type__ is synthesized and has no member declaration.
+        type = &receiver[id.key] == &id.__type__ ? &std.Struct : &getCompiledTypeFromResolvedType(receiver[id.type]);
+    } else if (&kind == &std.ast.Parameter || &kind == &std.ast.Self || &kind == &std.ast.ConstVar) {
+        // Resolution has already looked up the parameter by key.
+        if (receiver.has(id.type)) type = &receiver[id.type];
     }
-    auto& methods = *methodsPtr;
-    if (!methods.hasKey(astMethodId)) {
-        std::cerr << fmt::format("Method '{}' doesn't exist in type {}", astMethodId.label(), type.label()) << std::endl;
-        panic("Method doesn't exist in type!");
+    // A generic parameter or an expression without a static type is dispatched at run time.
+    if (!type || type == &std.Cell || type == &std.Container) return;
+
+    auto& name = method[id.value];
+    // A recursive call or a forward reference can precede the compiled method table.
+    if (type->has(id.methods)) {
+        if (static_cast<Map&>((*type)[id.methods]).hasKey(name)) return;
+    } else if (auto it = m_declaredMethods.find(type); it != m_declaredMethods.end() && it->second->hasKey(name)) {
+        return;
     }
+
+    std::cerr << fmt::format("Method '{}' doesn't exist in type {}", name.label(), type->label()) << std::endl;
+    panic("Method doesn't exist in type!");
 }
 
 void Compiler::compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolvedScope)
@@ -2633,7 +2571,7 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
                 }
                 return ret;
             }
-            CellI& selfTypeVar = ret[id.parameters][id.first][id.value][id.value];
+            CellI& selfTypeVar = methodReceiver(ret);
             if (&selfTypeVar.__type__() == &std.ast.ConstVar || &selfTypeVar.__type__() == &std.ast.Call) {
                 CellI& selfType     = selfTypeVar[id.type];
                 Map& methodsMap     = static_cast<Map&>(selfType[id.methods]);
@@ -2750,7 +2688,7 @@ CellI& Compiler::compileDescriptionInFunctionAst(CellI& ast, Ast::Function& astF
 
         return retOp;
     } else if (&ast.__type__() == &std.ast.Call) {
-        CellI& selfType       = ast[id.parameters][id.first][id.value][id.value][id.type];
+        CellI& selfType       = methodReceiver(ast)[id.type];
         Map& methodsMap       = static_cast<Map&>(selfType[id.methods]);
         CellI& methodName     = ast[id.method][id.value];
         CellI& methodStruct   = methodsMap.getValue(methodName);
@@ -2867,7 +2805,7 @@ CellI& Compiler::compilePromptInFunctionAst(CellI& ast)
 
             return retOp;
         } else {
-            CellI& selfType       = ast[id.parameters][id.first][id.value][id.value][id.type];
+            CellI& selfType       = methodReceiver(ast)[id.type];
             Map& methodsMap       = static_cast<Map&>(selfType[id.methods]);
             CellI& methodName     = ast[id.method][id.value];
             CellI& methodStruct   = methodsMap.getValue(methodName);

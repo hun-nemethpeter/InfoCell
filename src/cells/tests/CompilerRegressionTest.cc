@@ -344,7 +344,112 @@ TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnTypedParameter)
 
     // checkMethodCall reports the missing method before calling panic().
     // A failure on the valid call or an unrelated crash must not pass.
-    EXPECT_DEATH(compiler.compile(library), "Method 'noSuchMethod' doesn't exist in type");
+    EXPECT_DEATH(compiler.compile(library), "Method 'noSuchMethod' doesn't exist in type Number");
+}
+
+TEST_F(CompilerRegressionTest, MethodReceiverIsSelectedByKeyEvenOnTypesWithoutMethods)
+{
+    scope.add<Ast::Struct>("Empty");
+    // Number has add(), but it is the argument, not the receiver.
+    auto& call = ast.call(ast._("add"))("other", ast._(_1_))(id.self, ast.parameter(w.name("x")));
+    scope.add<Ast::Function>("bad")
+        .parameters(ast.parameterDeclaration("x", ast.typeName("Empty")))
+        .instructions(call);
+
+    EXPECT_DEATH(compiler.compile(library), "Method 'add' doesn't exist in type sample::Empty");
+}
+
+TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnForwardDeclaredParameter)
+{
+    scope.add<Ast::Struct>("Caller").addMethod("run")
+        .parameters(ast.parameterDeclaration("target", ast.typeName("Target")))
+        .instructions(ast.parameter(w.name("target"))("missing"));
+    scope.add<Ast::Struct>("Target").addMethod("known").instructions(ast.return_());
+
+    EXPECT_DEATH(compiler.compile(library), "Method 'missing' doesn't exist in type .*Target");
+}
+
+TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnTemplateInstance)
+{
+    declareBox();
+    scope.getItem<Ast::StructT>("Box").addMethod("check").instructions(ast.return_());
+    auto& box = ast.parameter(w.name("box"));
+    scope.add<Ast::Function>("use")
+        .parameters(ast.parameterDeclaration("box", ast.templatedType("Box", "T", ast._(std.Number))))
+        .instructions(box("check"), box("missing"));
+
+    EXPECT_DEATH(compiler.compile(library), "Method 'missing' doesn't exist in type .*Box");
+}
+
+TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnSelf)
+{
+    scope.add<Ast::Struct>("Caller").addMethod("run").instructions(ast.self()("missing"));
+    EXPECT_DEATH(compiler.compile(library), "Method 'missing' doesn't exist in type sample::Caller");
+}
+
+TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnTypedMember)
+{
+    auto& caller = scope.add<Ast::Struct>("Caller");
+    caller.addMember(ast.member("n", ast._(std.Number)));
+    caller.addMethod("run").instructions(ast.member(w.name("n"))("missing"));
+    EXPECT_DEATH(compiler.compile(library), "Method 'missing' doesn't exist in type Number");
+}
+
+TEST_F(CompilerRegressionTest, MethodCallsAllowForwardReferencesAndDynamicReceivers)
+{
+    auto& caller = scope.add<Ast::Struct>("Caller");
+    auto addCaller = [&](const char* name, Ast::Base& type) {
+        caller.addMethod(name)
+            .parameters(ast.parameterDeclaration("target", type))
+            .returnType(ast._(std.Number))
+            .instructions(ast.return_(ast.call(ast._("echo"))("n", ast._(_2_))(id.self, ast.parameter(w.name("target")))));
+    };
+    addCaller("typed", ast.typeName("Target"));
+    addCaller("dynamic", ast._(std.Cell));
+    scope.add<Ast::Struct>("Target").addMethod("echo")
+        .parameters(ast.parameterDeclaration("n", ast._(std.Number)))
+        .returnType(ast._(std.Number))
+        .instructions(ast.return_(ast.parameter(w.name("n"))));
+    compiler.compile(library);
+
+    Object instance(w, library.getStruct("sample::Caller"));
+    Object target(w, library.getStruct("sample::Target"));
+    EXPECT_EQ(&instance.method(w.name("typed"), { "target", target }), &_2_);
+    EXPECT_EQ(&instance.method(w.name("dynamic"), { "target", target }), &_2_);
+}
+
+TEST_F(CompilerRegressionTest, OnlyNamedMethodCallsRequireSelf)
+{
+    scope.add<Ast::Function>("answer").returnType(ast._(std.Number)).instructions(ast.return_(ast._(_2_)));
+    compiler.compile(library);
+    auto& answer = library.getFunction("sample::answer");
+    scope.add<Ast::Function>("run").instructions(ast.call(ast._(answer)));
+    compiler.compile(library);
+    auto& call = library.getFunction("sample::run")[id.op];
+    ASSERT_EQ(&call.__type__(), &std.op.Call);
+    EXPECT_EQ(&call[id.method][id.value], &answer);
+    EXPECT_FALSE(call.has(id.parameters));
+
+    scope.add<Ast::Function>("bad").instructions(ast.call(ast._("add"))("other", ast._(_1_)));
+    EXPECT_THROW(compiler.compile(library), std::invalid_argument);
+}
+
+TEST_F(CompilerRegressionTest, MethodReceiverIsSelectedByKeyInDescriptionsAndPrompts)
+{
+    auto items = makeList();
+    auto& call = ast.call(ast._("add"))(id.value, ast._(_1_))(id.self, ast._(items));
+    auto& fn   = scope.add<Ast::Function>("use");
+    compiler.compile(library);
+
+    auto check = [&](CellI& op) {
+        ASSERT_EQ(&op.__type__(), &std.op.Call);
+        EXPECT_EQ(&op[id.parameters][id.self][id.value], &items);
+        EXPECT_EQ(&op[id.parameters][id.value][id.value], &_1_);
+        auto& method = static_cast<Map&>(items.__type__()[id.methods]).getValue(w.name("add"));
+        EXPECT_EQ(&op[id.parameters].__type__(), &method[id.parametersType]);
+    };
+    check(compiler.compileAsDescription(call, fn));
+    check(compiler.compileAsPrompt(call));
 }
 
 // Inspect the intermediate AST and isolate the lifetime of the compiler's tables.

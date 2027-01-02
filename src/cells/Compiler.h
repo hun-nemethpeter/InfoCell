@@ -5,6 +5,7 @@
 #include "ToolFinder.h"
 
 #include <list>
+#include <unordered_map>
 
 namespace infocell {
 namespace cells {
@@ -80,7 +81,7 @@ protected:
     void compileFunctionParams(Ast::Function& astFunction, CellI& compiledFunction);
     std::string shortFunctionName(Ast::Function& function);
     CellI& compileInstructionsInFunctionAst(Ast::Function& astFunction, CellI& ast, CellI& function);
-    void checkMethodCall(CellI& astType, CellI& astMethodId);
+    void checkMethodCall(CellI& call);
 
     void compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolvedScope);
     void compileDescriptionInFunction(Ast::Function& function, Ast::StructBase* astStructPtr = nullptr);
@@ -107,6 +108,9 @@ protected:
     TrieMap m_structs;
     TrieMap m_unknownStructs;
     TrieMap m_unknownInstances;
+
+    // Borrow the resolved declarations until all method bodies are compiled.
+    std::unordered_map<CellI*, Map*> m_declaredMethods;
 
     Library* m_libraryPtr           = nullptr;
     ToolFinder* m_toolFinderPtr     = nullptr;
