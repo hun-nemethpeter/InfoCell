@@ -419,12 +419,24 @@ protected:
     Set target{ w, std.Number };
     Object capture{ w, std.Number, "x" };
 
-    CellI& header(std::initializer_list<CellI*> items)
+    CellI& headerFor(CellI& container, std::initializer_list<CellI*> items)
     {
         auto& defaults = *new List(w, std.Cell);
         for (auto* item : items) defaults.add(w.ast._(*item));
         // As in SetPairsHelper, the producer and consumer are compiled independently.
-        auto& result = compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(capture), defaults).in(w.ast._(source)));
+        auto& result = compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(capture), defaults).in(w.ast._(container)));
+        addPrompt(result);
+        return result;
+    }
+
+    CellI& header(std::initializer_list<CellI*> items)
+    {
+        return headerFor(source, items);
+    }
+
+    CellI& pair(CellI& left, CellI& right)
+    {
+        auto& result = compiler.compileAsPrompt(w.ast.equal(w.ast._(left), w.ast._(right)));
         addPrompt(result);
         return result;
     }
@@ -665,6 +677,224 @@ TEST_F(ForMatchTest, DiscardsBindingsOnFailureAndException)
     EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
     fact(_1_);
     EXPECT_EQ(matches(loop).size(), 1);
+}
+
+TEST_F(ForMatchTest, EveryBlockConditionMustHoldForEveryItem)
+{
+    auto& a = w.ast;
+    auto& prefix = header({ &_1_ });
+    auto& full = header({ &_1_, &_2_ });
+    auto& x = a.var_("x");
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(
+        a.block(contains(x), a.equal(x, a._(_3_)), a.equal(a._(_4_), x))));
+    fact(_1_);
+    fact(_2_);
+    pair(_1_, _3_);
+    pair(_4_, _1_);
+    pair(_4_, _2_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &prefix }));
+    pair(_2_, _3_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &prefix, &full }));
+}
+
+TEST_F(ForMatchTest, NestedLoopsCheckEveryPairAndReportOnlyTheOuterHeader)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_, &_2_ });
+    headerFor(target, { &_3_, &_4_ });
+    auto& loop = compiler.compileAsPrompt(a.for_("x").in(a._(source))(
+        a.for_("y").in(a._(target))(a.equal(a.var_("x"), a.var_("y")))));
+    pair(_1_, _3_);
+    pair(_1_, _4_);
+    pair(_2_, _4_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_2_, _3_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, InnerLoopShadowsAndRestoresTheOuterBinding)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_ });
+    headerFor(target, { &_2_ });
+    auto& x = a.var_("x");
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(a.block(
+        a.equal(x, a._(_3_)),
+        a.for_(x).in(a._(target))(a.equal(x, a._(_4_))),
+        a.equal(x, a._(_5_)))));
+    pair(_1_, _3_);
+    pair(_1_, _4_);
+    pair(_2_, _5_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_2_, _4_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_1_, _5_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+    EXPECT_FALSE(x.has(id.symbol));
+}
+
+TEST_F(ForMatchTest, InnerContainerIsResolvedBeforeTheNewBinding)
+{
+    auto& a = w.ast;
+    Set other(w, std.Number);
+    auto& outer = header({ &target, &other });
+    headerFor(target, { &_2_ });
+    auto& x = a.var_("x");
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(
+        a.for_(a.var_("x", std.Number)).in(x)(contains(x))));
+    fact(_2_);
+    EXPECT_TRUE(matches(loop).empty());
+    headerFor(other, { &_3_ });
+    EXPECT_TRUE(matches(loop).empty());
+    fact(_3_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, RootBlockReportsDistinctEntriesOnlyAfterCompleteSuccess)
+{
+    auto& a = w.ast;
+    auto& first = pair(_1_, _2_);
+    auto& outer = header({ &_3_ });
+    auto& condition = a.equal(a._(_1_), a._(_2_));
+    auto& block = compiler.compileAsPrompt(a.block(
+        condition, a.block(a.for_("x").in(a._(source))(contains(a.var_("x"))), condition)));
+    EXPECT_TRUE(matches(block).empty());
+    fact(_3_);
+    auto result = matchEntries(block, DescriptionKind::knowledge);
+    ASSERT_EQ(result->size(), 2);
+    EXPECT_EQ(&(*result)[id.first][id.value][id.effect], &first);
+    EXPECT_EQ(&(*result)[id.last][id.value][id.effect], &outer);
+    EXPECT_TRUE(findBuildersForDescription(block, DescriptionKind::knowledge)->empty());
+}
+
+TEST_F(ForMatchTest, ShadowingInitializerReadsTheEnclosingScope)
+{
+    auto& a = w.ast;
+    auto& x = a.var_("x");
+    auto& outer = header({ &_1_ });
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(a.block(
+        a.block(a.let_("x", x), contains(x)),
+        a.block(a.let_("x", a._(_2_)), a.equal(x, a._(_3_))),
+        a.equal(x, a._(_4_)))));
+    fact(_1_);
+    pair(_2_, _3_);
+    pair(_2_, _4_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_1_, _4_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, InnerAlternativesCannotCombinePartialSuccesses)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_, &_2_ });
+    headerFor(target, { &_3_, &_4_ });
+    headerFor(target, { &_4_, &_5_ });
+    auto& loop = compiler.compileAsPrompt(a.for_("x").in(a._(source))(
+        a.for_("y").in(a._(target))(a.equal(a.var_("x"), a.var_("y")))));
+    pair(_1_, _3_);
+    pair(_1_, _4_);
+    pair(_2_, _3_);
+    pair(_2_, _5_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_2_, _4_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, ExplicitInnerValuesReadTheOuterSymbol)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_, &_2_ });
+    headerFor(target, { &_1_ });
+    headerFor(target, { &_2_, &_1_ });
+    auto& x = a.var_("x");
+    auto& inner = a.for_(x, w.list(x)).in(a._(target))(contains(x));
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(inner));
+    fact(_1_);
+    fact(_2_);
+    EXPECT_TRUE(matches(loop).empty());
+    headerFor(target, { &_2_ });
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, SharedSiblingLoopsAndEmptyInnerHeader)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_ });
+    auto& x = a.var_("x");
+    auto& inner = a.for_(x).in(a._(target))(contains(x));
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(
+        a.block(inner, a.equal(x, a._(_2_)), inner)));
+    pair(_1_, _2_);
+    EXPECT_TRUE(matches(loop).empty());
+    headerFor(target, {});
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, DescriptionSharesDeclarationsButAnInnerBlockDoesNotLeak)
+{
+    auto& a = w.ast;
+    Ast::Description description(w);
+    description.addPrompt(w.list(
+        a.let_("x", a._(_1_)),
+        a.block(a.let_("x", a._(_2_)), a.equal(a.var_("x"), a._(_3_))),
+        a.equal(a.var_("x"), a._(_4_))));
+    auto& prompt = compiler.compileAsPrompt(description);
+    auto& inner = pair(_2_, _3_);
+    pair(_2_, _4_);
+    EXPECT_TRUE(matches(prompt).empty());
+    auto& outer = pair(_1_, _4_);
+    EXPECT_EQ(matches(prompt), (std::set<CellI*> { &inner, &outer }));
+}
+
+TEST_F(ForMatchTest, BlockStopsOnFailureAndNeverActivatesInitializers)
+{
+    auto& a = w.ast;
+    auto& block = compiler.compileAsPrompt(a.block(
+        a.equal(a._(_1_), a._(_2_)), contains(a._(_3_))));
+    auto& params = block[id.asts][id.last][id.value][id.lhs][id.parameters];
+    fact(_3_); // Ensure the search can reach the deliberately invalid argument.
+    params.set(id.value, source);
+    EXPECT_TRUE(matches(block).empty());
+    pair(_1_, _2_);
+    EXPECT_THROW(matchEntries(block, DescriptionKind::knowledge), const char*);
+
+    auto& declaration = compiler.compileAsPrompt(a.block(
+        a.let_("x", a.add(a._(_1_), a._(_2_))), contains(a.var_("x"))));
+    auto& initializer = declaration[id.asts][id.first][id.value][id.value];
+    EXPECT_TRUE(matches(declaration).empty());
+    EXPECT_FALSE(initializer.has(id.value));
+}
+
+TEST_F(ForMatchTest, SuspendedFramesAreReleasedOnFailureAndException)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_ });
+    headerFor(target, { &_2_ });
+    auto& loop = compiler.compileAsPrompt(a.for_("x").in(a._(source))(a.block(
+        a.for_("y").in(a._(target))(a.block(
+            a.equal(a.var_("x"), a.var_("y")), contains(a.var_("y")))),
+        contains(a.var_("x")))));
+    auto& body = loop[id.statement];
+    auto& inner = body[id.asts][id.first][id.value];
+    auto& original = inner[id.statement];
+    pair(_1_, _2_);
+    fact(_2_);
+    auto check = [&] {
+        EXPECT_TRUE(matches(loop).empty());
+        inner.set(id.statement, body);
+        EXPECT_THROW(matchEntries(loop, DescriptionKind::knowledge), const char*);
+        inner.set(id.statement, original);
+    };
+    check();
+    const auto live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) check();
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+    fact(_1_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+    const auto complete = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) EXPECT_EQ(matches(loop).size(), 1);
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, complete);
 }
 
 TEST_F(ToolFinderTest, SerializeUsesRegisteredKnowledgeKey)

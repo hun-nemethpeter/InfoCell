@@ -85,4 +85,30 @@ A `[3, 1]` fejléc csak akkor találat, ha a törzs a 3 és az 1 behelyettesít�
 
 Egy iteráción belül az összes alternatíva ugyanazt a `std::MatchFrame` sejtet látja. A `localScope` él a ciklus hatókörére mutat. A `localVars` indexben az `x` szimbóluma a kulcs, a hozzá tartozó érték a bejegyzett adatsejt. A keret az iteráció végén felszabadul. A találati listában a fejléc eredeti `ToolEntry` sejtje marad.
 
+### Blokkok és árnyékolás a Match során
+
+Folytassuk az előző példát. A külső ciklus a `[3, 1]` értékeket járja be. A belső ciklus saját `x` változója a 2 értéket kapja. A blokk utolsó feltételében az `x` ismét a külső változóra hivatkozik.
+
+```cpp
+auto& two = w.list(ast._(w._2_));
+finder.addPrompt(compiler.compileAsPrompt(ast.for_("item", two).in(ast._(set2))));
+auto contains = [&](CellI& value) -> Ast::Base& {
+    return ast.equal(ast.call(ast._(set2), "contains")(id.value, value), ast.true_());
+};
+auto& x = ast.var_("x");
+auto& inner = ast.for_(x).in(ast._(set2))(contains(x));
+auto& nested = compiler.compileAsPrompt(
+    ast.for_(x).in(ast._(set1))(ast.block(inner, contains(x))));
+
+assert(finder.matchEntries(nested, kind)->empty());
+addFact(w._2_);
+auto nestedResult = finder.matchEntries(nested, kind);
+assert(nestedResult->size() == 1);
+assert(&(*nestedResult)[id.first][id.value][id.effect] == &header);
+```
+
+Minden külső értékhez teljesülnie kell a blokk összes feltételének. A belső ciklushoz elég egy teljesen illeszkedő regisztrált fejléc. Az illesztő a belső konténert és a fejlécben megadott értékeket a külső keretben oldja fel. A törzs már az új keretet használja. A `parent` éllel a külső szimbólumok kötései is elérhetők.
+
+Önálló blokk vagy promptlista esetén a `matchEntries` az összes feltétel teljesülésekor adja vissza a megfelelő `ToolEntry` sejteket, a feltételek sorrendjében, ismétlés nélkül. A blokk első sikertelen feltételénél az eredmény üres. A `let_` kezdőértéke lehet konstans vagy már megkötött változó. Az illesztés nem hajt végre számítást a kezdőérték előállításához.
+
 [Vissza a Get példához](./index.md)

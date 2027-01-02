@@ -217,8 +217,7 @@ protected:
     void addSolver(CellI& description, std::initializer_list<CellI*> steps);
     enum class LookupResult { builders, entries };
     std::unique_ptr<List> findMatches(CellI& description, DescriptionKind kind, LookupResult result);
-    void matchFor(CellI& loop, List& entries);
-    bool matchForBody(CellI& statement, CellI& frame);
+    class KnowledgeMatch;
     std::vector<CellI*> getSolvers(CellI& description, LookupResult result = LookupResult::builders);
     bool rememberPermutation(ToolIndex& permutations, CellI& description);
     bool isConstantFoldingPossible(CellI& description);

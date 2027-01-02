@@ -85,4 +85,30 @@ The `[3, 1]` header matches only if the body matches for both 3 and 1. A separat
 
 All alternatives within an iteration share a `std::MatchFrame` cell. Its `localScope` edge points to the loop scope. Its `localVars` index maps the symbol of `x` to the registered data cell. The frame is released at the end of the iteration. The result list retains the original `ToolEntry` for the header.
 
+### Blocks and shadowing during Match
+
+Continuing the example, the outer loop visits `[3, 1]`. The inner loop binds its own `x` to 2. In the last condition of the block, `x` refers to the outer variable again.
+
+```cpp
+auto& two = w.list(ast._(w._2_));
+finder.addPrompt(compiler.compileAsPrompt(ast.for_("item", two).in(ast._(set2))));
+auto contains = [&](CellI& value) -> Ast::Base& {
+    return ast.equal(ast.call(ast._(set2), "contains")(id.value, value), ast.true_());
+};
+auto& x = ast.var_("x");
+auto& inner = ast.for_(x).in(ast._(set2))(contains(x));
+auto& nested = compiler.compileAsPrompt(
+    ast.for_(x).in(ast._(set1))(ast.block(inner, contains(x))));
+
+assert(finder.matchEntries(nested, kind)->empty());
+addFact(w._2_);
+auto nestedResult = finder.matchEntries(nested, kind);
+assert(nestedResult->size() == 1);
+assert(&(*nestedResult)[id.first][id.value][id.effect] == &header);
+```
+
+Every condition in the block must hold for each outer value. One fully matching registered header suffices for the inner loop. The matcher resolves the inner container and explicit header values in the enclosing frame. The body uses the new frame. Its `parent` edge keeps the outer bindings accessible.
+
+For a standalone block or prompt list, `matchEntries` returns the distinct matching `ToolEntry` cells in statement order once every condition holds. The first failed condition makes the block result empty. A `let_` initializer can be a constant or an already bound variable. Matching does not run computations to produce an initial value.
+
 [Back to Get](./index.md)
