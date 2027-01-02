@@ -64,7 +64,7 @@ public:
     ~ToolFinder() override;
 
     void mergeTo(ToolFinder& target);
-    List& serializeEffect(CellI& effect);
+    List& serializeEffect(CellI& effect, DescriptionKind kind = DescriptionKind::knowledge);
     void add(CellI& tool);
     void addPrompt(CellI& prompt);
     List& add(CellI& tool, CellI& description, DescriptionKind descriptionKind);
@@ -232,15 +232,15 @@ protected:
     void addSolver(CellI& description, std::initializer_list<CellI*> steps);
     std::vector<CellI*> getSolvers(CellI& description);
     bool rememberPermutation(ToolIndex& permutations, CellI& description);
-    List& add(CellI& tool, CellI& description, ToolIndex& index);
     bool isConstantFoldingPossible(CellI& description);
     CellI& doConstantFolding(CellI& description);
     Map& generateAlternativeParameterMapping(CellI& selfBuilder);
     bool checkUnknownsInTool(CellI& effect);
     std::unique_ptr<List> findBuildersForDescription(CellI& description, DescriptionKind descriptionKind);
     virtual void buildTool(const BuildToolInfo& buildToolInfo);
-    std::unique_ptr<List> descriptionKey(CellI& description, Map* memberIds = nullptr);
-    void serializeKeyWithParamValue(List& result, CellI& key, CellI& value, ParamValueKind& paramValueKind);
+    enum class KeyMode { pattern, solver, permutation };
+    static KeyMode keyMode(DescriptionKind kind);
+    std::unique_ptr<List> descriptionKey(CellI& description, KeyMode mode, Map* memberIds = nullptr);
     void addKeyWithConstValue(List& path, CellI& key, CellI& value);
     void addKeyWithParamValue(List& path, CellI& key, CellI& value, ParamValueKind& paramValueKind);
     void addKeyWithParamValue(List& path, CellI& key, List& values);

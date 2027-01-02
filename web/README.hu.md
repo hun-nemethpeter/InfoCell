@@ -11,6 +11,13 @@ A két önálló belépési pont a `doc/OpActivator.hu.html` és a `doc/OpActiva
 5. Az **ARC-AGI** gombnál válaszd a mintát vagy tölts be egy vagy több JSON-fájlt. Egyedi feladat, azonosító szerint rendezett challenges csomag és külön solutions fájl is használható. A megoldást az azonosító és a teszt sorszáma társítja. Egyedi fájlnál a fájlnév kiterjesztés nélküli része az azonosító. A teszt kimenete elhagyható. A megadott eredményt a **Megoldás** gomb fedi fel. A pixelre kattintva az adott hibrid sejt színe, koordinátái és szomszédai látszanak.
 6. Az automatikus futás megállítható. A környíl az aktiválás előtti szerkesztett gráfot állítja vissza. A Ctrl+Z a szerkesztésre vonatkozik. A fájlmenü az aktiválás előtti programot exportálja JSON-ként.
 
+## ToolFinder
+
+A **ToolFinder** gomb a Sejtböngésző mellett nyitja meg a kereső gráfját. A **Példány** listában válassz könyvtári keresőt, vagy hozz létre sajátot az **Új üres ToolFinder** gombbal. Mindegyik példányhoz saját eszközlista és négy külön index tartozik. A saját keresők a párbeszédablak bezárásakor megmaradnak. A program szerkesztése, visszaállítása vagy másik ARC-feladat betöltése új Worldöt indít, ekkor a saját keresők megszűnnek.
+
+- A **Logikai nézet** az éppen kiválasztott indexet mutatja. A pluszjellel kinyithatod az ágakat. Az egymást követő, elágazás nélküli kulcselemek közös kártyán jelennek meg. A zöld kártya regisztrált bejegyzést jelöl. Kattints rá a teljes kulcs és a `ToolEntry` megtekintéséhez. A kulcs bármelyik elemével a hozzá tartozó csomópontra léphetsz.
+- A **Részletes sejtnézet** ugyanannak a csomópontnak a tényleges éleit mutatja. Kattints a gráf fölött a **ToolFinder** feliratra a teljes keresőhöz, az index nevére a **TrieMap** sejtjéhez vagy a **rootNode** feliratra a gyökérhez. Az él kulcsa és célsejtje külön is megnyitható. Egy bejegyzésnél a `data → value → key` útvonalon találod az eltárolt kulcslistát, a `data → value → value` útvonalon pedig a `ToolEntry` sejtet.
+
 ## Futtatási modell
 
 - Az Emscripten által előállított motor és az Embind híd egy külön Workerben él. Az `OpActivator::activate()` a `step()` metódust ismétli. A kezelőfelület ugyanezt a metódust használja. A gyorsfuttatás a következő megálláskor készít teljes pillanatképet.

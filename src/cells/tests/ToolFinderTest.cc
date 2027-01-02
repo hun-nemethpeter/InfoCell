@@ -160,6 +160,41 @@ TEST_F(ToolFinderTest, Serialize_ForLoopHeaderWithDefaultValues)
     }
 }
 
+TEST_F(ToolFinderTest, SerializeUsesRegisteredKnowledgeKey)
+{
+    Object x(w, std.Number, "X");
+    auto& fact = w.op.equal(w.op.unknown_(x), w.op.const_(id.op));
+    addPrompt(fact);
+    auto& stored = (*this)[id.knowledge][id.first][id.value][id.key];
+    auto& expected = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.variable,
+        id.rhs, id.op, id.value, id.op, id.op);
+    std::unique_ptr<List> serialized(&serializeEffect(fact));
+    for (auto* key : { &stored, static_cast<CellI*>(serialized.get()) }) {
+        ASSERT_EQ(&(*key)[id.size], &expected[id.size]);
+        auto actual = key->begin();
+        for (auto& token : expected) {
+            EXPECT_EQ(&*actual, &token);
+            ++actual;
+        }
+    }
+}
+
+TEST_F(ToolFinderTest, BoundParameterSerializesAsRegisteredValue)
+{
+    auto& parameter = w.ast.parameter(id.lhs);
+    parameter.set(id.value, w.op.const_(_3_));
+    auto& fact = w.op.equal(parameter, w.op.const_(_1_));
+    auto& expected = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.value, _3_,
+        id.rhs, id.op, id.value, _1_);
+
+    std::unique_ptr<List> serialized(&serializeEffect(fact));
+    addPrompt(fact);
+    auto& knowledge = static_cast<TrieMap&>((*this)[id.knowledge]);
+    ASSERT_TRUE(knowledge.hasKey(expected));
+    ASSERT_TRUE(knowledge.hasKey(*serialized));
+    EXPECT_EQ(&knowledge.getValue(*serialized)[id.effect], &fact);
+}
+
 TEST_F(ToolFinderTest, LibraryIndexesAreTraversableCells)
 {
     auto& library = w.stdLib();
@@ -184,6 +219,14 @@ TEST_F(ToolFinderTest, LibraryIndexesAreTraversableCells)
             continue;
         }
         SCOPED_TRACE(name.label());
+        auto kind = DescriptionKind::consequence;
+        if (&name == &id.selfBuilders) {
+            kind = DescriptionKind::selfBuilder;
+        } else if (&name == &id.solvers) {
+            kind = DescriptionKind::solver;
+        } else if (&name == &id.knowledge) {
+            kind = DescriptionKind::knowledge;
+        }
         ASSERT_TRUE(finder.has(name));
         auto& index = finder[name];
         ASSERT_TRUE(index.isA(std.TrieMap));
@@ -217,8 +260,13 @@ TEST_F(ToolFinderTest, LibraryIndexesAreTraversableCells)
             auto& entry = pair[id.value];
             ASSERT_EQ(&entry.__type__(), &std.ToolEntry);
             ASSERT_TRUE(entry.has(id.effect));
+            std::unique_ptr<List> serialized(&library.toolFinder().serializeEffect(entry[id.effect], kind));
+            ASSERT_EQ(&(*serialized)[id.size], &pair[id.key][id.size]);
+            auto tokenIt = serialized->begin();
             auto* replay = &root;
             for (auto& token : pair[id.key]) {
+                ASSERT_EQ(&*tokenIt, &token);
+                ++tokenIt;
                 ASSERT_TRUE(replay->has(id.children));
                 auto& children = (*replay)[id.children];
                 ASSERT_TRUE(children.has(token));

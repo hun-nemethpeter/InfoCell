@@ -25,6 +25,8 @@ struct Engine {
         }
     };
     std::unique_ptr<TestLibrary> tests;
+    // Keep standalone finders alive in this World, independently of the editor program.
+    std::vector<std::unique_ptr<ToolFinder>> finders;
     Id id(CellI& c) { return w.registry.id(&c); }
 
     Json checks() {
@@ -174,6 +176,12 @@ struct Engine {
         }
         if(req.contains("task")) out["taskRoot"]=importTask(req);
         if(req.contains("tests"))out["tests"]=checks();
+        if (req.value("createToolFinder", false)) {
+            auto finder = std::make_unique<ToolFinder>(w);
+            finder->label("ToolFinder " + std::to_string(finders.size() + 1));
+            out["createdFinder"] = id(*finder);
+            finders.push_back(std::move(finder));
+        }
         if(!program && (req.contains("start")||req.contains("steps")))throw std::runtime_error("No program");
         if(req.contains("start"))program->start(program->resolve(req.at("start")));
         if(req.contains("steps"))out["run"]=program->advance(req.at("steps"),req.value("frame",false));
@@ -190,6 +198,9 @@ struct Engine {
                           {"missing",graph.dangling},{"diagnostics",graph.diagnostics}};
             out["labels"]=graph.labels;
             out["typeKey"]=id(w.id.__type__);
+            out["finderType"] = id(w.std.ToolFinder);
+            out["libraries"] = { id(w.stdLib()), id(w.arcLib()) };
+            if (tests) out["libraries"].push_back(id(tests->lib));
         }
         return out;
     }

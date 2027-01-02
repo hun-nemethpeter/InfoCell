@@ -24,6 +24,62 @@ with sync_playwright() as pw:
                 "buffer": json.dumps(obj).encode()})
 
         wait()
+        page.click("#finderOpen")
+        page.wait_for_selector("#tfInstance")
+        standard = page.input_value("#tfInstance")
+        assert page.locator("#tfInstance option").count() == 2
+        assert int(standard) == page.evaluate("getEdge(session.libraries[0],'toolFinder')")
+        assert page.inner_text("#tfLogical") == ("Logikai nézet" if lang == "hu" else "Logical view")
+        page.locator('#tfTree [data-fold][aria-expanded="false"]').first.click()
+        leaf = page.locator("#tfTree .terminal [data-node]").first
+        node = leaf.get_attribute("data-node")
+        leaf.click()
+        assert "effect" in page.inner_text("#tfInspector .tfEntry")
+        key = page.evaluate("""node => {
+            const pair=getEdge(getEdge(node,'data'),'value');
+            return listValues(getEdge(pair,'key')).map(nameOf)
+        }""", int(node))
+        assert key and page.locator(".tfTokens button").all_text_contents() == key
+        page.click("#tfDetail")
+        assert page.locator("#tfTree .chosen button").get_attribute("data-jump") == node
+        data = page.evaluate("id=>getEdge(id,'data')", int(node))
+        page.click(f'#tfTree [data-jump="{data}"]')
+        assert f"#{data} " in page.inner_text("#tfInspector .entity")
+        page.click("#tfBack")
+        page.click("#tfLogical")
+        assert page.locator("#tfTree .chosen [data-node]").get_attribute("data-node") == node
+        page.click("#tfNew")
+        page.wait_for_function("!waiting.size && document.querySelector('#tfInstance').selectedIndex===2")
+        empty = page.input_value("#tfInstance")
+        assert empty != standard
+        assert page.locator("#tfIndexes b").all_text_contents() == ["0"] * 5
+        assert page.locator("#tfTree [data-node]").count() == 1
+        page.click('#tfIndexes [data-index="knowledge"]')
+        page.click("#tfDetail")
+        root_id = page.evaluate("id=>getEdge(getEdge(id,'knowledge'),'rootNode')", int(empty))
+        assert page.locator("#tfTree .chosen button").get_attribute("data-jump") == str(root_id)
+        page.click(f'#tfPath [data-jump="{empty}"]')
+        solvers = page.evaluate("id=>getEdge(id,'solvers')", int(empty))
+        page.click(f'#tfTree [data-jump="{solvers}"]')
+        assert page.locator('#tfIndexes [aria-pressed="true"]').get_attribute("data-index") == "solvers"
+        page.click("#tfBack")
+        page.click("#tfBack")
+        assert page.locator("#tfTree .chosen button").get_attribute("data-jump") == str(root_id)
+        page.click("#cancel")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.click("#finderOpen")
+        page.wait_for_selector("#tfInstance")
+        assert page.input_value("#tfInstance") == empty
+        page.select_option("#tfInstance", standard)
+        page.click("#tfLogical")
+        page.click('#tfIndexes [data-index="selfBuilders"]')
+        assert int(page.inner_text('#tfIndexes [aria-pressed="true"] b')) > 0
+        page.click("#tfFit")
+        assert page.evaluate("document.querySelector('#finderPanel').scrollWidth <= innerWidth")
+        page.click("#cancel")
+        page.set_viewport_size({"width": 1380, "height": 900})
+        print(lang, "PASS ToolFinder, stored key, cell navigation and empty instance", flush=True)
+
         page.click("#step")
         wait()
         assert page.evaluate("runtime.count===1 && !runtime.done")
@@ -48,6 +104,11 @@ with sync_playwright() as pw:
         page.click("#runTests")
         page.wait_for_selector(".checks")
         assert page.locator(".checks .good").count()==17
+        page.click("#cancel")
+        page.click("#finderOpen")
+        page.wait_for_selector("#tfInstance")
+        assert page.locator("#tfInstance option").count() == 3
+        assert page.evaluate("session.libraries.every(id=>liveFinders().has(getEdge(id,'toolFinder')))")
         page.click("#cancel")
         print(lang, "PASS Get, snapshot stability, frames, recursion, language switch", flush=True)
         if lang == "hu":

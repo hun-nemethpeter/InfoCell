@@ -46,6 +46,29 @@ async function run(){
   assert.deepEqual(result.stats,checks.stats)
  }
  console.log('BasicControlOpTest, RecursiveCall, activate() vs step()',checks.read);
+ // A standalone finder is an ordinary live cell in the same World as the libraries.
+ const {edge:readEdge}=graph(checks);
+ const existing=checks.libraries.map(lib=>readEdge(lib,'toolFinder'));
+ assert(existing.length>=3 && existing.every(Boolean));
+ const one=send({createToolFinder:true,stability:true}).createdFinder;
+ const created=send({createToolFinder:true,stability:true});
+ const seenRoots=new Set();
+ const read=graph(created);
+ const snapshot=e.snapshot();
+ assert.equal(new Set([...existing,one,created.createdFinder]).size,existing.length+2);
+ for(const id of [...existing,one,created.createdFinder]){
+  assert.equal(snapshot[snapshot[id]+1],created.finderType);
+  assert(read.edge(id,'tools'));
+  for(const name of ['consequences','selfBuilders','solvers','knowledge']){
+   const map=read.edge(id,name),root=read.edge(map,'rootNode');
+   assert(root && !seenRoots.has(root));seenRoots.add(root);
+   if(existing.includes(id))continue;
+   assert.equal(read.label(read.edge(map,'size')),'0');
+   assert(!read.edge(root,'data')&&!read.edge(root,'children'));
+  }
+ }
+ assert(read.edge(read.edge(read.edge(existing[0],'consequences'),'rootNode'),'children'));
+ console.log('PASS · library finders and two independent empty ToolFinders');
  for(const key of Object.keys(samples.demos).filter(k=>k!=='blank')){
   const cmd=program(key);
   if(key==='recursion'){cmd.frame=true;cmd.stability=true}

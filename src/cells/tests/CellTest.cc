@@ -237,7 +237,11 @@ TEST_F(CellTest, ToolFinderTestForSet)
     requestForSet.set(id.rhs, op.const_(5));
 
     List& serializedEffect = toolFinder.serializeEffect(requestForSet);
-    List& expectedIds = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.push, id.op, id.type, std.op.Get, id.cell, pixel, id.key, id.green, id.op, id.pop, id.rhs, _5_);
+    List& expectedIds = w.list(id.op, id.type, std.op.Equal,
+                               id.lhs, id.op, id.push, id.op, id.type, std.op.Get,
+                               id.cell, id.op, id.variable,
+                               id.key, id.op, id.value, id.green, id.op, id.pop,
+                               id.rhs, id.op, id.value, _5_);
     EXPECT_EQ(serializedEffect.size(), expectedIds.size());
     auto* expectedIdNodePtr = &expectedIds[id.first];
     for (auto& resultId : serializedEffect) {
@@ -295,7 +299,9 @@ TEST_F(CellTest, ToolFinderTestForGet)
     requestForGet.set(id.key, op.const_(id.green));
 
     List& serializedEffect = toolFinder.serializeEffect(requestForGet);
-    List& expectedIds      = w.list(id.op, id.type, std.op.Get, id.cell, pixel, id.key, id.green);
+    List& expectedIds = w.list(id.op, id.type, std.op.Get,
+                               id.cell, id.op, id.value, pixel,
+                               id.key, id.op, id.value, id.green);
     EXPECT_EQ(serializedEffect.size(), expectedIds.size());
     auto* expectedIdNodePtr = &expectedIds[id.first];
     for (auto& resultId : serializedEffect) {
@@ -363,7 +369,13 @@ TEST_F(CellTest, ToolFinderTestForGetInGet)
     //    printAs.value(testRequestFn);
 
     List& serializedEffect = toolFinder.serializeEffect(prompt);
-    List& expectedIds      = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.push, id.op, id.type, std.op.Get, id.cell, pixel, id.key, id.op, id.push, id.op, id.type, std.op.Get, id.cell, theme, id.key, id.color, id.op, id.pop, id.op, id.pop, id.rhs, _5_);
+    List& expectedIds = w.list(id.op, id.type, std.op.Equal,
+                               id.lhs, id.op, id.push, id.op, id.type, std.op.Get,
+                               id.cell, id.op, id.variable,
+                               id.key, id.op, id.push, id.op, id.type, std.op.Get,
+                               id.cell, id.op, id.value, theme,
+                               id.key, id.op, id.value, id.color, id.op, id.pop, id.op, id.pop,
+                               id.rhs, id.op, id.value, _5_);
     EXPECT_EQ(serializedEffect.size(), expectedIds.size());
     auto* expectedIdNodePtr = &expectedIds[id.first];
     for (auto& resultId : serializedEffect) {
@@ -428,7 +440,13 @@ TEST_F(CellTest, ToolFinderTestForMathAdd)
     auto& testRequestFn = libraryTester.compileAsPrompt(testRequest.ast);
 
     List& serializedEffect   = toolFinder.serializeEffect(testRequestFn);
-    List& expectedIds      = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.push, id.op, id.type, std.op.Add, id.lhs, id.op, id.push, id.op, id.type, std.op.Get, id.cell, testRequest.x, id.key, id.value, id.op, id.pop, id.rhs, _2_, id.op, id.pop, id.rhs, _4_);
+    List& expectedIds = w.list(id.op, id.type, std.op.Equal,
+                               id.lhs, id.op, id.push, id.op, id.type, std.op.Add,
+                               id.lhs, id.op, id.push, id.op, id.type, std.op.Get,
+                               id.cell, id.op, id.variable,
+                               id.key, id.op, id.value, id.value, id.op, id.pop,
+                               id.rhs, id.op, id.value, _2_, id.op, id.pop,
+                               id.rhs, id.op, id.value, _4_);
     EXPECT_EQ(serializedEffect.size(), expectedIds.size());
     auto* expectedIdNodePtr = &expectedIds[id.first];
     for (auto& resultId : serializedEffect) {
@@ -493,7 +511,13 @@ TEST_F(CellTest, ToolFinderTestForMathAddSymmetry)
     auto& testRequestFn = libraryTester.compileAsPrompt(testRequest.ast);
 
     List& serializedEffect = toolFinder.serializeEffect(testRequestFn);
-    List& expectedIds      = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.push, id.op, id.type, std.op.Add, id.lhs, _2_, id.rhs, id.op, id.push, id.op, id.type, std.op.Get, id.cell, testRequest.x, id.key, id.value, id.op, id.pop, id.op, id.pop, id.rhs, _4_);
+    List& expectedIds = w.list(id.op, id.type, std.op.Equal,
+                               id.lhs, id.op, id.push, id.op, id.type, std.op.Add,
+                               id.lhs, id.op, id.value, _2_,
+                               id.rhs, id.op, id.push, id.op, id.type, std.op.Get,
+                               id.cell, id.op, id.variable,
+                               id.key, id.op, id.value, id.value, id.op, id.pop, id.op, id.pop,
+                               id.rhs, id.op, id.value, _4_);
     EXPECT_EQ(serializedEffect.size(), expectedIds.size());
     auto* expectedIdNodePtr = &expectedIds[id.first];
     for (auto& resultId : serializedEffect) {
