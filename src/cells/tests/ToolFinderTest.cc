@@ -411,6 +411,262 @@ TEST_F(ToolFinderTest, MatchForBodyWithTypedLocal)
     EXPECT_TRUE(matchEntries(body, DescriptionKind::knowledge)->empty());
 }
 
+class ForMatchTest : public ToolFinderTest
+{
+protected:
+    Compiler compiler{ w };
+    Set source{ w, std.Number };
+    Set target{ w, std.Number };
+    Object capture{ w, std.Number, "x" };
+
+    CellI& header(std::initializer_list<CellI*> items)
+    {
+        auto& defaults = *new List(w, std.Cell);
+        for (auto* item : items) defaults.add(w.ast._(*item));
+        // As in SetPairsHelper, the producer and consumer are compiled independently.
+        auto& result = compiler.compileAsPrompt(w.ast.for_(w.ast.unknown_(capture), defaults).in(w.ast._(source)));
+        addPrompt(result);
+        return result;
+    }
+
+    Ast::Base& contains(CellI& argument)
+    {
+        return w.ast.equal(w.ast.call(w.ast._(target), "contains")(id.value, argument), w.ast.true_());
+    }
+
+    void fact(CellI& item)
+    {
+        addPrompt(compiler.compileAsPrompt(contains(w.ast._(item))));
+    }
+
+    CellI& query()
+    {
+        return compiler.compileAsPrompt(w.ast.for_(w.ast.var_("x", std.Number)).in(w.ast._(source))(
+            contains(w.ast.var_("x"))));
+    }
+
+    std::set<CellI*> matches(CellI& loop)
+    {
+        auto entries = matchEntries(loop, DescriptionKind::knowledge);
+        std::set<CellI*> effects;
+        for (auto& entry : *entries) {
+            EXPECT_EQ(&entry.__type__(), &std.ToolEntry);
+            EXPECT_TRUE(effects.insert(&entry[id.effect]).second);
+        }
+        return effects;
+    }
+};
+
+TEST_F(ForMatchTest, ReturnsTheRegisteredHeaderOnceForAllValues)
+{
+    auto& registered = header({ &_3_, &_1_, &_3_, &_2_ });
+    auto& loop = query();
+    fact(_2_);
+    fact(_3_);
+    EXPECT_TRUE(matches(loop).empty());
+    fact(_1_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &registered }));
+    auto exact = matchEntries(registered, DescriptionKind::knowledge);
+    auto result = matchEntries(loop, DescriptionKind::knowledge);
+    ASSERT_EQ(result->size(), 1);
+    EXPECT_EQ(&(*result)[id.first][id.value], &(*exact)[id.first][id.value]);
+    EXPECT_TRUE(findBuildersForDescription(loop, DescriptionKind::knowledge)->empty());
+}
+
+TEST_F(ForMatchTest, PrefixesAndAlternativesAreIndependent)
+{
+    auto& prefix = header({ &_3_ });
+    auto& longer = header({ &_3_, &_1_ });
+    auto& reverse = header({ &_1_, &_3_ });
+    header({ &_3_, &_2_ });
+    auto& loop = query();
+    fact(_3_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &prefix }));
+    fact(_1_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &prefix, &longer, &reverse }));
+}
+
+TEST_F(ForMatchTest, EmptyHeaderIsDistinctFromMissingHeader)
+{
+    auto& loop = query();
+    auto& other = compiler.compileAsPrompt(w.ast.for_("x", w.list(w.ast._(_1_))).in(w.ast._(target)));
+    addPrompt(other);
+    fact(_1_);
+    EXPECT_TRUE(matches(loop).empty());
+    auto& empty = header({});
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &empty }));
+    auto& single = header({ &_1_ });
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &empty, &single }));
+}
+
+TEST_F(ForMatchTest, EveryOccurrenceUsesTheSameBinding)
+{
+    auto& a = w.ast;
+    auto& registered = header({ &_1_, &_2_ });
+    auto& loop = compiler.compileAsPrompt(a.for_("x").in(a._(source))(a.equal(a.var_("x"), a.var_("x"))));
+    addPrompt(compiler.compileAsPrompt(a.equal(a._(_1_), a._(_1_))));
+    addPrompt(compiler.compileAsPrompt(a.equal(a._(_2_), a._(_1_))));
+    EXPECT_TRUE(matches(loop).empty());
+    addPrompt(compiler.compileAsPrompt(a.equal(a._(_2_), a._(_2_))));
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &registered }));
+}
+
+TEST_F(ForMatchTest, MatchDoesNotWriteToThePromptOrKeepTemporaryCells)
+{
+    auto& registered = header({ &_3_, &_1_ });
+    auto& loop = query();
+    auto& reference = loop[id.statement][id.lhs][id.parameters][id.value];
+    auto& symbol = loop[id.variable][id.symbol];
+    auto& scope = loop[id.localScope];
+    reference.set(id.value, _2_);
+    fact(_3_);
+    fact(_1_);
+    auto& knowledge = (*this)[id.knowledge];
+    const auto size = &knowledge[id.size];
+    auto check = [&] {
+        EXPECT_EQ(matches(loop), (std::set<CellI*> { &registered }));
+        EXPECT_EQ(&reference[id.value], &_2_);
+        EXPECT_EQ(&reference[id.state], &std.op.State.missingInput);
+        EXPECT_EQ(&reference[id.symbol], &symbol);
+        EXPECT_EQ(&symbol[id.scope], &scope);
+        EXPECT_FALSE(symbol.has(id.value));
+        EXPECT_FALSE(scope.has(id.localVars));
+        EXPECT_FALSE(loop[id.variable].has(id.value));
+        EXPECT_EQ(&knowledge[id.size], size);
+    };
+    check();
+    const auto live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) check();
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+}
+
+TEST_F(ForMatchTest, FramesUseSymbolIdentityAndFollowParentLinks)
+{
+    auto& outer = query();
+    auto& inner = query();
+    auto& first = outer[id.variable];
+    auto& second = inner[id.variable];
+    ASSERT_NE(&first[id.symbol], &second[id.symbol]);
+    EXPECT_EQ(&w.stdLib().getStruct("std::MatchFrame"), &std.MatchFrame);
+    auto parentVars = Index::createOwned(w);
+    auto childVars = Index::createOwned(w);
+    parentVars->set(first[id.symbol], _1_);
+    childVars->set(second[id.symbol], _2_);
+    Object parent(w, std.MatchFrame), child(w, std.MatchFrame);
+    parent.set(id.localScope, outer[id.localScope]);
+    parent.set(id.localVars, *parentVars);
+    child.set(id.localScope, inner[id.localScope]);
+    child.set(id.localVars, *childVars);
+    child.set(id.parent, parent);
+
+    std::set<CellI*> keys;
+    for (auto& pair : child.membersList()) keys.insert(&pair[id.key]);
+    EXPECT_TRUE(keys.contains(&id.localScope));
+    EXPECT_TRUE(keys.contains(&id.localVars));
+    EXPECT_TRUE(keys.contains(&id.parent));
+
+    SolverState search(&(*this)[id.knowledge][id.rootNode], *this, inner[id.statement], DescriptionKind::knowledge);
+    auto& root = search.startSolverNode();
+    root.m_matchFrame = &parent;
+    auto& branch = root.addChild();
+    branch.m_matchFrame = &child;
+    auto& next = branch.addChild();
+    EXPECT_EQ(next.lookupLocal(first), &_1_);
+    EXPECT_EQ(next.lookupLocal(second), &_2_);
+    EXPECT_EQ(root.addChild().lookupLocal(second), nullptr);
+}
+
+TEST_F(ForMatchTest, DifferentSymbolWithTheSameLabelIsNotBound)
+{
+    auto& a = w.ast;
+    auto& registered = header({ &_1_ });
+    fact(_1_);
+    auto& loop = query();
+    auto& other = query();
+    auto& argument = loop[id.statement][id.lhs][id.parameters][id.value];
+    argument.set(id.symbol, other[id.variable][id.symbol]);
+    EXPECT_TRUE(matches(loop).empty());
+    // An unbound typed reference keeps its structural match.
+    addPrompt(compiler.compileAsPrompt(contains(a.var_("other", std.Number))));
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &registered }));
+    loop.set(id.localScope, other[id.localScope]);
+    EXPECT_TRUE(matches(loop).empty());
+}
+
+TEST_F(ForMatchTest, EscapedLiteralsAndUnrelatedCaptures)
+{
+    auto& a = w.ast;
+    auto& registered = header({ &id.__type__, &id.op, &id.type });
+    auto& loop = compiler.compileAsPrompt(a.for_("x").in(a._(source))(
+        a.equal(a.var_("x"), a.unknown_(capture))));
+    for (auto* item : { &id.__type__, &id.type }) {
+        addPrompt(compiler.compileAsPrompt(a.equal(a._(*item), a._(_1_))));
+    }
+    EXPECT_TRUE(matches(loop).empty());
+    addPrompt(compiler.compileAsPrompt(a.equal(a._(id.op), a._(_1_))));
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &registered }));
+}
+
+TEST_F(ForMatchTest, UsesTheStoredKeyAndHonoursAnExplicitSequence)
+{
+    auto& a = w.ast;
+    auto& first = header({ &_3_, &_1_ });
+    auto& second = header({ &_1_, &_3_ });
+    auto& loop = compiler.compileAsPrompt(a.for_("x", w.list(a._(_3_), a._(_1_))).in(a._(source))(
+        contains(a.var_("x"))));
+    first[id.values][id.first][id.value].set(id.value, _2_);
+    fact(_3_);
+    EXPECT_TRUE(matches(loop).empty());
+    fact(_1_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &first }));
+    EXPECT_EQ(matches(query()), (std::set<CellI*> { &first, &second }));
+}
+
+TEST_F(ForMatchTest, ExplicitEmptySequenceSkipsOtherRegisteredValues)
+{
+    auto& a = w.ast;
+    auto& empty = header({});
+    header({ &_1_ });
+    fact(_1_);
+    List noValues(w, std.Cell);
+    auto& loop = compiler.compileAsPrompt(a.for_("x", noValues).in(a._(source))(contains(a.var_("x"))));
+    // Reading this operand would throw. An empty loop never visits its body.
+    loop[id.statement][id.lhs][id.parameters].set(id.value, source);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &empty }));
+    loop.erase(id.values);
+    EXPECT_THROW(matchEntries(loop, DescriptionKind::knowledge), const char*);
+}
+
+TEST_F(ForMatchTest, RegisteredWildcardDoesNotBypassTheLoopVariableType)
+{
+    auto& a = w.ast;
+    auto& good = header({ &_1_ });
+    header({ &_1_, &w.id.green });
+    addPrompt(compiler.compileAsPrompt(contains(a.unknown_(capture))));
+    EXPECT_EQ(matches(query()), (std::set<CellI*> { &good }));
+}
+
+TEST_F(ForMatchTest, DiscardsBindingsOnFailureAndException)
+{
+    header({ &_3_, &_1_ });
+    auto& loop = query();
+    auto& params = loop[id.statement][id.lhs][id.parameters];
+    auto& original = params[id.value];
+    fact(_3_);
+    auto check = [&] {
+        EXPECT_TRUE(matches(loop).empty());
+        params.set(id.value, source);
+        EXPECT_THROW(matchEntries(loop, DescriptionKind::knowledge), const char*);
+        params.set(id.value, original);
+    };
+    check();
+    const auto live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) check();
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+    fact(_1_);
+    EXPECT_EQ(matches(loop).size(), 1);
+}
+
 TEST_F(ToolFinderTest, SerializeUsesRegisteredKnowledgeKey)
 {
     Object x(w, std.Number, "X");

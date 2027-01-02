@@ -79,11 +79,24 @@ Object& Compiler::compileAsDescription(Ast::Base& description, Ast::Function& as
 
 Object& Compiler::compileAsPrompt(Ast::Base& prompt)
 {
-    auto& resolvedPrompt = resolveDescriptionTypesInFunctionCode(prompt, nullptr, nullptr);
-
+    // Even a bare expression needs a fresh lexical root. All entries in a
+    // single description share it, and no binding is stored on the source.
+    auto& resolved = *new Ast::Description(w);
+    LocalResolver locals(resolved);
+    auto& entries = *new List(w, std.ast.Base);
+    auto addEntry = [&](CellI& entry) {
+        entries.add(resolveDescriptionTypesInFunctionCode(entry, nullptr, nullptr, &locals));
+    };
+    if (&prompt.__type__() != &std.ast.Description) {
+        addEntry(prompt);
+        resolved.addPrompt(entries);
+    } else if (prompt.has(id.prompt)) {
+        for (auto& entry : prompt[id.prompt]) addEntry(entry);
+        resolved.addPrompt(entries);
+    }
     instantiateTemplateInstances();
 
-    return static_cast<Object&>(compilePromptInFunctionAst(resolvedPrompt));
+    return static_cast<Object&>(compilePromptInFunctionAst(resolved));
 }
 
 CellI& Compiler::reigisterStructBeforeCompilation(CellI& structAst)
@@ -475,6 +488,78 @@ static Ast::Var& copyVariable(CellI& source)
     return copy;
 }
 
+// Keep lexical binding independent of the two expression grammars. Both
+// passes bind the resolved AST before flattening blocks or lowering loops.
+enum class LocalContext { Instructions, Prompt };
+
+template <typename Resolve>
+static Ast::Block& resolveBlock(CellI& source, const LocalResolver* parent, Resolve resolveIn)
+{
+    auto& w          = source.w;
+    auto& statements = *new List(w, w.std.ast.Base);
+    auto& block      = *new Ast::Block(w, statements);
+    LocalResolver scope(block, parent);
+    for (auto& statement : source[w.id.asts]) {
+        statements.add(resolveIn(statement, scope));
+    }
+    return block;
+}
+
+template <typename Resolve>
+static Ast::Base& resolveLocal(CellI& source, const LocalResolver& locals, Resolve resolveIn)
+{
+    auto& w  = source.w;
+    auto& id = w.id;
+    if (&source.__type__() == &w.std.ast.Var) {
+        auto& variable = copyVariable(source);
+        locals.resolve(variable);
+        return variable;
+    }
+    auto& variable    = copyVariable(source[id.variable]);
+    auto& declaration = w.ast.let_(variable);
+    // A shadowing initializer can read the previously visible variable.
+    if (source.has(id.value)) declaration.set(id.value, resolveIn(source[id.value], locals));
+    locals.declare(variable, declaration);
+    return declaration;
+}
+
+template <typename Resolve>
+static auto& resolveBody(CellI& node, const LocalResolver& parent, Resolve resolveIn)
+{
+    // A lone declaration in a control-flow body has its own scope.
+    if (&node.__type__() == &node.w.std.ast.VarDecl) return resolveIn(node.w.ast.block(node), parent);
+    return resolveIn(node, parent);
+}
+
+template <typename Resolve>
+static Ast::For& resolveScopedFor(CellI& source, const LocalResolver& locals, LocalContext context, Resolve resolveIn)
+{
+    auto& w          = source.w;
+    auto& id         = w.id;
+    auto& header     = source[id.variable];
+    const bool local = &header.__type__() == &w.std.ast.Var;
+    if (context == LocalContext::Instructions && (!local || source.missing(id.statement))) {
+        throw std::invalid_argument("An executable for loop requires a variable and a body");
+    }
+    auto resolve = [&](CellI& node) -> CellI& { return resolveIn(node, locals); };
+    // UnknownVar is a capture, even if its label matches a local name.
+    auto& variable = local ? static_cast<CellI&>(copyVariable(header)) : resolve(header);
+    auto& loop     = w.ast.for_(variable).in(resolve(source[id.container]));
+    transformForDefaults(source, loop, resolve);
+
+    LocalResolver loopScope(loop, &locals);
+    if (local) loopScope.declare(static_cast<Ast::Var&>(variable), loop);
+    if (context == LocalContext::Instructions) {
+        auto& iterator = w.ast.var_(id.iterator);
+        loopScope.bindTemporary(iterator, loop);
+        loop.set(id.iterator, iterator);
+    }
+    if (source.has(id.statement)) {
+        loop(resolveBody(source[id.statement], loopScope, resolveIn));
+    }
+    return loop;
+}
+
 Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr, const LocalResolver* locals)
 {
     auto resolveIn = [&](CellI& node, const LocalResolver& scope) -> Ast::Base& {
@@ -482,13 +567,8 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
     };
 
     if (&ast.__type__() == &std.ast.Block) {
-        auto& statements = *new List(w, std.ast.Base);
-        auto& block      = *new Ast::Block(w, statements);
-        LocalResolver scope(block, locals);
+        auto& block = resolveBlock(ast, locals, resolveIn);
         if (!locals) astFunction.set(id.localScope, block[id.localScope]);
-        for (auto& statement : ast[id.asts]) {
-            statements.add(resolveIn(statement, scope));
-        }
         return block;
     }
     if (!locals) {
@@ -496,11 +576,6 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
         return resolveIn(ast, LocalResolver(astFunction));
     }
     auto resolve = [&](CellI& node) -> Ast::Base& { return resolveIn(node, *locals); };
-    auto resolveBody = [&](CellI& node, const LocalResolver& parent) -> Ast::Base& {
-        // A declaration used as a single branch must not leak into its sibling.
-        if (&node.__type__() == &std.ast.VarDecl) return resolveIn(w.ast.block(node), parent);
-        return resolveIn(node, parent);
-    };
 
     if (&ast.__type__() == &std.ast.TypeName) {
         return resolveType(ast);
@@ -539,17 +614,8 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
         auto& ret = w.ast.const_(ast[id.value]);
         ret.set(id.type, ast[id.value].__type__());
         return ret;
-    } else if (&ast.__type__() == &std.ast.Var) {
-        auto& variable = copyVariable(ast);
-        locals->resolve(variable);
-        return variable;
-    } else if (&ast.__type__() == &std.ast.VarDecl) {
-        auto& variable    = copyVariable(ast[id.variable]);
-        auto& declaration = w.ast.let_(variable);
-        // A shadowing initializer can read the previously visible variable.
-        if (ast.has(id.value)) declaration.set(id.value, resolve(ast[id.value]));
-        locals->declare(variable, declaration);
-        return declaration;
+    } else if (&ast.__type__() == &std.ast.Var || &ast.__type__() == &std.ast.VarDecl) {
+        return resolveLocal(ast, *locals, resolveIn);
     } else if (&ast.__type__() == &std.ast.Continue) {
         return w.ast.continue_();
     } else if (&ast.__type__() == &std.ast.Break) {
@@ -560,36 +626,23 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
         }
         return w.ast.return_();
     } else if (&ast.__type__() == &std.ast.If) {
-        auto& branch = w.ast.if_(resolve(ast[id.condition])).then_(resolveBody(ast[id.then], *locals));
-        if (ast.has(id.else_)) branch.else_(resolveBody(ast[id.else_], *locals));
+        auto& branch = w.ast.if_(resolve(ast[id.condition])).then_(resolveBody(ast[id.then], *locals, resolveIn));
+        if (ast.has(id.else_)) branch.else_(resolveBody(ast[id.else_], *locals, resolveIn));
         return branch;
     } else if (&ast.__type__() == &std.ast.Match) {
         auto& ret = w.ast.match_(resolve(ast[id.enum_]));
         for (CellI& kvPair : ast[id.cases]) {
             auto& key = kvPair[id.key];
-            auto& op  = resolveBody(kvPair[id.value], *locals);
+            auto& op  = resolveBody(kvPair[id.value], *locals, resolveIn);
             ret.case_(key, op);
         }
         return ret;
     } else if (&ast.__type__() == &std.ast.Do) {
-        return w.ast.do_(resolveBody(ast[id.statement], *locals)).while_(resolve(ast[id.condition]));
+        return w.ast.do_(resolveBody(ast[id.statement], *locals, resolveIn)).while_(resolve(ast[id.condition]));
     } else if (&ast.__type__() == &std.ast.While) {
-        return w.ast.while_(resolve(ast[id.condition])).do_(resolveBody(ast[id.statement], *locals));
+        return w.ast.while_(resolve(ast[id.condition])).do_(resolveBody(ast[id.statement], *locals, resolveIn));
     } else if (&ast.__type__() == &std.ast.For) {
-        if (&ast[id.variable].__type__() != &std.ast.Var || ast.missing(id.statement)) {
-            throw std::invalid_argument("An executable for loop requires a variable and a body");
-        }
-        auto& variable = copyVariable(ast[id.variable]);
-        auto& loop     = w.ast.for_(variable).in(resolve(ast[id.container]));
-        transformForDefaults(ast, loop, resolve);
-
-        LocalResolver loopScope(loop, locals);
-        loopScope.declare(variable, loop);
-        auto& iterator = w.ast.var_(id.iterator);
-        loopScope.bindTemporary(iterator, loop);
-        loop.set(id.iterator, iterator);
-        loop(resolveBody(ast[id.statement], loopScope));
-        return loop;
+        return resolveScopedFor(ast, *locals, LocalContext::Instructions, resolveIn);
     } else if (&ast.__type__() == &std.ast.New) {
         CellI& objectType                = ast[id.objectType];
         Ast::Base* resolvedObjectTypePtr = nullptr;
@@ -2388,10 +2441,18 @@ void Compiler::compileDescriptionInFunction(Ast::Function& astFunction, Ast::Str
     }
 }
 
-CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr)
+CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr, const LocalResolver* locals)
 {
-    auto resolve = [this, &astFunctionPtr, &astStructPtr](CellI& ast) -> CellI& { return resolveDescriptionTypesInFunctionCode(ast, astFunctionPtr, astStructPtr); };
+    auto resolve = [&](CellI& node) -> CellI& {
+        return resolveDescriptionTypesInFunctionCode(node, astFunctionPtr, astStructPtr, locals);
+    };
+    auto resolveIn = [&](CellI& node, const LocalResolver& scope) -> CellI& {
+        return resolveDescriptionTypesInFunctionCode(node, astFunctionPtr, astStructPtr, &scope);
+    };
 
+    if (locals && &ast.__type__() == &std.ast.Block) {
+        return resolveBlock(ast, locals, resolveIn);
+    }
     if (&ast.__type__() == &std.ast.Description) {
         // do nothing just traverse and copy the AST nodes
         CellI& list          = ast;
@@ -2465,8 +2526,10 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
             ret.set(id.value, ast[id.value]);
         }
         return ret;
+    } else if (locals && (&ast.__type__() == &std.ast.Var || &ast.__type__() == &std.ast.VarDecl)) {
+        return resolveLocal(ast, *locals, resolveIn);
     } else if (&ast.__type__() == &std.ast.Var) {
-        return w.ast.var_(ast[id.name], ast[id.type]);
+        return copyVariable(ast);
     } else if (&ast.__type__() == &std.ast.ConstVar) {
         auto& ret = w.ast.const_(ast[id.value]);
         ret.set(id.type, ast[id.value].__type__());
@@ -2481,6 +2544,7 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
         }
         return w.ast.return_();
     } else if (&ast.__type__() == &std.ast.For) {
+        if (locals) return resolveScopedFor(ast, *locals, LocalContext::Prompt, resolveIn);
         return transformFor(ast, resolve);
     } else if (&ast.__type__() == &std.ast.Call) {
         Ast::Base* retPtr = nullptr;
@@ -2650,38 +2714,39 @@ CellI& Compiler::compilePromptInFunctionAst(CellI& ast)
     auto compile = [this](CellI& ast) -> CellI& { return compilePromptInFunctionAst(ast); };
 
     if (&ast.__type__() == &std.ast.Description) {
-        CellI& list = ast;
-        auto& ret   = *new Object(w, ast.__type__(), ast.label());
+        if (ast.has(id.prompt) && &ast[id.prompt][id.size] == &w._1_) {
+            return compile(ast[id.prompt][id.first][id.value]);
+        }
+        auto& ret = *new Ast::Description(w);
+        ret.copyMemberFrom(ast, id.localScope);
         if (ast.has(id.prompt)) {
-            CellI& list = ast[id.prompt];
-            if (&list[id.size] == &w._1_) {
-                return compile(list[id.first][id.value]);
-            }
-            auto& compiledPrompt = *new List(w, std.ast.Base);
-            for (CellI& prompt : list) {
-                compiledPrompt.add(compile(prompt));
-            }
-            ret.set(id.prompt, compiledPrompt);
+            auto& entries = *new List(w, std.ast.Base);
+            for (auto& entry : ast[id.prompt]) entries.add(compile(entry));
+            ret.addPrompt(entries);
         }
         return ret;
     } else if (&ast.__type__() == &std.ast.Block) {
-        CellI& list = ast[id.asts];
-        if (&list[id.size] == &w._1_) {
-            return compile(list[id.first][id.value]);
-        }
-        List& retList = *new List(w, std.Cell, "description");
-        for (CellI& ast : list) {
-            retList.add(compile(ast));
-        }
-
-        return retList;
+        auto& list = ast[id.asts];
+        if (&list[id.size] == &w._1_) return compile(list[id.first][id.value]);
+        auto& statements = *new List(w, std.ast.Base);
+        for (auto& statement : list) statements.add(compile(statement));
+        auto& block = *new Ast::Block(w, statements);
+        block.set(id.localScope, ast[id.localScope]);
+        return block;
+    } else if (&ast.__type__() == &std.ast.VarDecl) {
+        // Keep the initializer as an expression. A prompt does not execute it.
+        auto& declaration = *new Object(w, std.ast.VarDecl, ast.label());
+        declaration.set(id.variable, compile(ast[id.variable]));
+        if (ast.has(id.value)) declaration.set(id.value, compile(ast[id.value]));
+        return declaration;
     } else if (&ast.__type__() == &std.ast.Var) {
-        Object& constVar = *new Object(w, std.op.Var);
-        constVar.set(id.ast, ast);
-        constVar.set(id.state, std.op.State.missingInput);
-        constVar.set(id.type, ast[id.type]);
-        constVar.label(ast[id.name].label());
-        return constVar;
+        auto& symbol = ast[id.symbol];
+        auto& local  = *new Object(w, std.op.Var, symbol.label());
+        local.set(id.ast, ast);
+        local.set(id.symbol, symbol);
+        local.set(id.state, std.op.State.missingInput);
+        local.set(id.type, symbol.has(id.type) ? symbol[id.type] : std.Cell);
+        return local;
     } else if (&ast.__type__() == &std.ast.ConstVar) {
         Object& constVar = *new Object(w, std.op.ConstVar);
         constVar.set(id.ast, ast);
@@ -2702,7 +2767,9 @@ CellI& Compiler::compilePromptInFunctionAst(CellI& ast)
         constVar.set(id.value, ast[id.compiled]);
         return constVar;
     } else if (&ast.__type__() == &std.ast.For) {
-        return transformFor(ast, compile);
+        auto& loop = transformFor(ast, compile);
+        loop.set(id.localScope, ast[id.localScope]);
+        return loop;
     } else if (&ast.__type__() == &std.ast.Call) {
         if (&ast[id.method].__type__() == &std.ast.PrimitiveToolName) {
             CellI& primitiveTool = ast[id.method][id.name];

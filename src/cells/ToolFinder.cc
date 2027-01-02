@@ -82,12 +82,12 @@ void forEachLiteral(CellI& node, F visit)
     auto& id = node.w.id;
     forEachChild(node, [&](CellI& key, CellI& child) {
         if (&key != &id.op) {
-            visit(key);
+            visit(key, child);
             return;
         }
-        forEachChild(child, [&](CellI& escaped, CellI&) {
+        forEachChild(child, [&](CellI& escaped, CellI& end) {
             if (&escaped == &id.op || &escaped == &id.type) {
-                visit(&escaped == &id.op ? id.op : id.__type__);
+                visit(&escaped == &id.op ? id.op : id.__type__, end);
             }
         });
     });
@@ -583,13 +583,17 @@ public:
     {
     }
 
-    bool forDefaults(CellI& loop)
+    void forPrefix(CellI& container)
     {
-        auto& container = loop[id.container];
         if (&container.__type__() != &w.std.op.ConstVar) throw "For defaults require a constant container";
         literal(id.__type__, w.std.ast.For);
         literal(id.container, container[id.value]);
         path.add(id.variable, id.op, id.value);
+    }
+
+    bool forDefaults(CellI& loop)
+    {
+        forPrefix(loop[id.container]);
         bool first = true;
         for (auto& item : loop[id.values]) {
             if (!first) path.add(id.op, id.next);
@@ -737,6 +741,100 @@ std::unique_ptr<List> ToolFinder::matchEntries(CellI& description, DescriptionKi
     return findMatches(description, kind, LookupResult::entries);
 }
 
+namespace {
+// The frame and its index outlive the entire search for this iteration.
+// The keys, values and lexical scope are borrowed from the compiled prompt
+// and registered knowledge. Alternatives only read them.
+class MatchFrame final : public Object
+{
+public:
+    MatchFrame(CellI& scope, CellI& symbol, CellI& value, CellI* parent = nullptr) :
+        Object(scope.w, scope.w.std.MatchFrame), locals(Index::createOwned(scope.w))
+    {
+        auto& id = w.id;
+        if (parent) set(id.parent, *parent);
+        set(id.localScope, scope);
+        locals->set(symbol, value);
+        set(id.localVars, *locals);
+    }
+
+private:
+    std::unique_ptr<Index> locals;
+};
+} // namespace
+
+bool ToolFinder::matchForBody(CellI& statement, CellI& frame)
+{
+    SolverState search(&m_knowledge[id.rootNode], *this, statement, DescriptionKind::knowledge);
+    search.startSolverNode().m_matchFrame = &frame;
+    search.m_saveCapturePaths = false;
+    bool matched = false;
+    search.m_resultFn = [&](SolverStateNode& last) {
+        if (terminalEntry(*last.m_nodePtr)) {
+            matched = true;
+            search.m_nextStates.clear(); // One witness suffices for this iteration.
+        }
+    };
+    search.run();
+    return matched;
+}
+
+void ToolFinder::matchFor(CellI& loop, List& entries)
+{
+    auto& variable  = loop[id.variable];
+    auto& container = loop[id.container];
+    auto& statement = loop[id.statement];
+    if (&variable.__type__() != &std.op.Var || variable.missing(id.symbol) || loop.missing(id.localScope)) return;
+    if (&container.__type__() != &std.op.ConstVar || container.missing(id.value)) return;
+    if (&statement.__type__() == &std.ast.Block || &statement.__type__() == &std.ast.For) return;
+
+    auto& scope  = loop[id.localScope];
+    auto& symbol = variable[id.symbol];
+    if (&symbol.__type__() != &std.LocalSymbol || symbol.missing(id.scope) || &symbol[id.scope] != &scope) return;
+
+    auto matchesItem = [&](CellI& value) {
+        if (symbol.has(id.type) && &symbol[id.type] != &std.Cell && !value.isA(symbol[id.type])) return false;
+        MatchFrame frame(scope, symbol, value);
+        return matchForBody(statement, frame);
+    };
+
+    // An explicit list constrains the search to one exact key, including [].
+    if (loop.has(id.values)) {
+        auto key = descriptionKey(loop, KeyMode::pattern);
+        if (!m_knowledge.hasKey(*key)) return;
+        for (auto& item : loop[id.values]) {
+            if (!matchesItem(item[id.value])) return;
+        }
+        entries.add(m_knowledge.getValue(*key));
+        return;
+    }
+
+    IndexList prefix(w);
+    DescriptionKeyBuilder(w, KeyMode::pattern, prefix, nullptr).forPrefix(container);
+    auto* node = &m_knowledge[id.rootNode];
+    for (auto& token : prefix) {
+        if (!checkConstValue(node, token)) return;
+    }
+
+    // Only successful prefixes enter the queue. A node may be both a complete
+    // sequence and the prefix of a longer one. The root represents [].
+    auto accept = [&](CellI& end) {
+        if (auto* entry = terminalEntry(end)) entries.add(*entry);
+    };
+    accept(*node);
+    std::deque<CellI*> pending{ node };
+    while (!pending.empty()) {
+        auto& position = *pending.front();
+        pending.pop_front();
+        forEachLiteral(position, [&](CellI& value, CellI& end) {
+            if (!matchesItem(value)) return;
+            accept(end);
+            auto* next = &end;
+            if (checkConstKeyValue(next, id.op, id.next)) pending.push_back(next);
+        });
+    }
+}
+
 std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKind descriptionKind, LookupResult result)
 {
     TRACE(toolFinderExplore, "findMatches {}", description.label());
@@ -752,6 +850,11 @@ std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKin
         }
         return ret;
     }
+    if (descriptionKind == DescriptionKind::knowledge && &description.__type__() == &std.ast.For) {
+        // A successful universal check identifies the header, not a tool builder.
+        if (result == LookupResult::entries) matchFor(description, *ret);
+        return ret;
+    }
     SolverState solverState(&index[id.rootNode], *this, description, descriptionKind);
     solverState.m_saveCapturePaths = result == LookupResult::builders;
 
@@ -761,25 +864,6 @@ std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKin
             return;
         }
 
-        if (solverNode.m_forLoop && !solverNode.m_expectedValue) {
-            if (!solverNode.m_capturedValue) {
-                solverNode.m_forLoop->m_matchStatus = SolverStateNode::MatchStatus::failed;
-                ret->clear();
-                return;
-            }
-            solverNode.addForLoopBody(*solverNode.m_forLoop);
-            return;
-        }
-        if (solverNode.m_expectedValue) {
-            if (!solverNode.m_capturedValue) {
-                return;
-            }
-            if (solverNode.m_capturedValue != solverNode.m_expectedValue) {
-                solverNode.m_forLoop->m_matchStatus = SolverStateNode::MatchStatus::failed;
-                ret->clear();
-                return;
-            }
-        }
         if (result == LookupResult::entries) {
             // An exact knowledge fact is a match even without a builder.
             ret->add(*entry);
@@ -945,12 +1029,6 @@ std::ostream& operator<<(std::ostream& os, const ToolFinder::SolverStateNode::In
     case Command::or_:
         os << "or";
         break;
-    case Command::forHead:
-        os << "forHead";
-        break;
-    case Command::forBody:
-        os << "forBody";
-        break;
     case Command::push:
         os << "push";
         break;
@@ -1012,18 +1090,6 @@ void ToolFinder::SolverState::printAsDot()
             continue;
         }
         SolverStateNode& stateNode = *stateNodePtr;
-        if (stateNode.m_inputCommand == SolverStateNode::InputCommand::forHead) {
-            ss << fmt::format(R"("state{}" [shape=circle style=filled,color="#bde0fe" label=ForHead];
-)",
-                              fmt::ptr(stateNodePtr));
-            continue;
-        }
-        if (stateNode.m_inputCommand == SolverStateNode::InputCommand::forBody) {
-            ss << fmt::format(R"("state{}" [shape=rectangle style=filled,color="#bde0fe" label=ForBody];
-)",
-                              fmt::ptr(stateNodePtr));
-            continue;
-        }
         ss << fmt::format(
             R"("state{}" [label=<
               <TABLE BORDER="0" CELLBORDER="0">
@@ -1197,12 +1263,16 @@ void matchPatternInput(SearchNode& node, const DescriptionField& field)
     node.or_();
     wildcard(node.addChild());
     if (kind == Kind::expression) {
-        matchNested(node.addChild(), key);
+        if (auto* local = node.lookupLocal(value)) {
+            matchValue(node.addChild(), key, *local);
+        } else {
+            matchNested(node.addChild(), key);
+        }
     } else if (kind == Kind::unknown) {
         if (value.missing(id.value)) return;
         auto* prefix = node.m_nodePtr;
         if (node.checkConstValue(prefix, key) && node.checkConstKeyValue(prefix, id.op, id.value)) {
-            forEachLiteral(*prefix, [&](CellI& literal) {
+            forEachLiteral(*prefix, [&](CellI& literal, CellI&) {
                 auto& branch = node.addChild();
                 branch.checkKey(key);
                 branch.checkKeyValue(id.op, id.value);
@@ -1216,24 +1286,10 @@ void matchPatternInput(SearchNode& node, const DescriptionField& field)
 
 void matchDescriptionMember(SearchNode& node, ToolFinder::DescriptionKind kind)
 {
-    auto& pointer = node.pointer();
-    auto& cell    = *pointer.m_cellPtr;
-    auto& id      = cell.w.id;
+    auto& pointer     = node.pointer();
+    auto& cell        = *pointer.m_cellPtr;
     const bool solver = kind == ToolFinder::DescriptionKind::solver;
-    if (!solver && &cell.__type__() == &cell.w.std.ast.For) {
-        auto& key = pointer.memberName();
-        if (&key == &id.__type__) {
-            node.initForLoopDefaultValues(cell);
-        } else if (&key == &id.container) {
-            matchNested(node, key);
-        } else if (&key == &id.statement) {
-            node.checkKey(key);
-            node.checkKeyValue(id.op, id.variable);
-        }
-        return;
-    }
-
-    auto field = describeMember(descriptionCursor(cell, pointer.m_memberNodePtr));
+    auto field        = describeMember(descriptionCursor(cell, pointer.m_memberNodePtr));
     if (field.kind == DescriptionField::Kind::literal) {
         node.checkKeyValue(field.key, field.value);
     } else if (field.kind == DescriptionField::Kind::internal) {
@@ -1355,8 +1411,7 @@ ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer s
     m_matchStatus(MatchStatus::created),
     m_capturedPath(nullptr),
     m_capturedValue(nullptr),
-    m_capturedVar(nullptr),
-    m_forLoop(nullptr)
+    m_capturedVar(nullptr)
 {
 }
 
@@ -1371,8 +1426,7 @@ ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer s
     m_capturedPath(parent.m_capturedPath),
     m_capturedValue(parent.m_capturedValue),
     m_capturedVar(parent.m_capturedVar),
-    m_expectedValue(parent.m_expectedValue),
-    m_forLoop(parent.m_forLoop)
+    m_matchFrame(parent.m_matchFrame)
 {
 }
 
@@ -1496,7 +1550,7 @@ void ToolFinder::SolverStateNode::syncMatchState(const SolverStateNode& other)
     m_capturedPath  = other.m_capturedPath;
     m_capturedValue = other.m_capturedValue;
     m_capturedVar   = other.m_capturedVar;
-    m_expectedValue = other.m_expectedValue;
+    m_matchFrame    = other.m_matchFrame;
 }
 
 ToolFinder::SolverStateNode& ToolFinder::SolverStateNode::addNext(SolverStateNode*& solverNodePtr)
@@ -1516,55 +1570,24 @@ ToolFinder::SolverStateNode& ToolFinder::SolverStateNode::addChild()
     return *ret;
 }
 
-void ToolFinder::SolverStateNode::initForLoopDefaultValues(CellI& astForCell)
+CellI* ToolFinder::SolverStateNode::lookupLocal(CellI& variable) const
 {
-    auto& id                = m_state.m_toolFinder.id;
-    auto& std               = m_state.m_toolFinder.std;
-    CellI& statementCell    = astForCell[id.statement];
-    CellI& container        = astForCell[id.container][id.value];
-    CellI* expectedValuePtr = nullptr;
-    CellI* node             = m_nodePtr;
-    m_inputCommand          = InputCommand::forHead;
-
-    if (!checkConstKeyValue(node, id.__type__, std.ast.For) ||
-        !checkConstKeyValue(node, id.container, container) ||
-        !checkConstValue(node, id.variable) ||
-        !checkConstKeyValue(node, id.op, id.value)) {
-        TRACE(toolFinderExplore, "There are no values stored for this container");
-        m_matchStatus = MatchStatus::failed;
-        return;
+    auto& id = variable.w.id;
+    if (!m_matchFrame || &variable.__type__() != &variable.w.std.op.Var || variable.missing(id.symbol)) return nullptr;
+    auto& symbol = variable[id.symbol];
+    if (&symbol.__type__() != &variable.w.std.LocalSymbol) return nullptr;
+    auto* frame = m_matchFrame;
+    for (;;) {
+        auto& locals = (*frame)[id.localVars];
+        if (locals.has(symbol)) return &locals[symbol];
+        if (frame->missing(id.parent)) return nullptr;
+        frame = &(*frame)[id.parent];
     }
-    forEachLiteral(*node, [&](CellI& value) {
-        expectedValuePtr = &value;
-    });
-    if (!expectedValuePtr) {
-        m_matchStatus = MatchStatus::failed;
-        return;
-    }
-
-    SolverPointer solverPointer(statementCell);
-    SolverStateNode* solverNodePtr = this;
-    addNext(solverNodePtr).pointer(solverPointer);
-    solverNodePtr->m_expectedValue = expectedValuePtr;
-    solverNodePtr->m_forLoop       = this;
-}
-
-void ToolFinder::SolverStateNode::addForLoopBody(SolverStateNode& forLoop)
-{
-    auto& id             = m_state.m_toolFinder.id;
-    m_nodePtr            = m_state.startSolverNode().m_nodePtr;
-    CellI& astForCell    = *forLoop.m_solverPointer.m_cellPtr;
-    CellI& statementCell = astForCell[id.statement];
-    SolverPointer solverPointer(statementCell);
-    SolverStateNode* solverNodePtr = this;
-    addNext(solverNodePtr).pointer(solverPointer);
-    m_state.m_nextStates.push_back(solverNodePtr);
-    solverNodePtr->m_expectedValue = m_capturedValue;
 }
 
 ToolFinder::SolverStateNode* ToolFinder::SolverStateNode::step()
 {
-    auto& id    = m_state.m_toolFinder.id;
+    auto& id = m_state.m_toolFinder.id;
 
     if (!evaluate()) {
         m_matchStatus = MatchStatus::failed;
@@ -1573,20 +1596,11 @@ ToolFinder::SolverStateNode* ToolFinder::SolverStateNode::step()
 
     if (m_inputCommand == InputCommand::or_) {
         m_matchStatus = SolverStateNode::MatchStatus::checked;
-        SolverStateNode* firstChild = nullptr;
         for (auto& child : m_children) {
             child->syncMatchState(*this);
             m_state.addNextState(*child);
         }
         return this;
-    }
-
-    if (m_inputCommand == InputCommand::forHead) {
-        m_matchStatus = SolverStateNode::MatchStatus::checked;
-        auto& child   = m_children[0];
-        child->syncMatchState(*this);
-
-        return &*child;
     }
 
     int popCount = 0;

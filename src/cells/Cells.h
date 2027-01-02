@@ -316,6 +316,9 @@ public:
     Index(World& w, const std::string& label = "");
     Index(World& w, Struct& indexType, const std::string& label = "");
 
+    // Own the dynamic schema and descriptors, borrowing the keys and values.
+    static std::unique_ptr<Index> createOwned(World& w);
+
     using CellI::get;
     using CellI::has;
     using CellI::missing;

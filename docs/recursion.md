@@ -41,4 +41,48 @@ Use `let_` to declare a variable in the current block. Its initializer can still
 
 In the resolved AST, follow a block's `localScope` edge to a `std::LocalScope` cell. Its `symbols` map holds a `std::LocalSymbol` cell for each name and its `parent` edge leads to the enclosing scope. Each `ast::Var.symbol` points directly to its symbol. That same cell keys both `Function.localVars` and `StackFrame.localVars`. Recursive calls share the symbol and keep a separate `op::Var` value cell in each frame.
 
+## Local variables in a prompt
+
+Each call to `compileAsPrompt` creates a fresh scope. The entries in one `ast::Description` prompt list share that scope. Here the argument to `contains` inherits the type of `x` from the loop header.
+
+```cpp
+auto& loop = compiler.compileAsPrompt(
+    ast.for_(ast.var_("x", std.Number)).in(ast._(set1))(
+        ast.equal(ast.call(ast._(set2), "contains")(id.value, ast.var_("x")),
+                  ast.true_())));
+
+auto& item = loop[id.variable];
+auto& argument = loop[id.statement][id.lhs][id.parameters][id.value];
+assert(&item[id.symbol] == &argument[id.symbol]);
+```
+
+Both `op::Var` cells point to the same `std::LocalSymbol`. Each has its own `state` and `ast` edges. The compiler resolves the container and defaults in the enclosing scope. The loop variable is visible in the body, where a nested loop can shadow it. An `unknown_` remains a separate unknown. Prompt compilation leaves the loop unevaluated and keeps each `let_` initializer as an expression.
+
+### Loop variable values during matching
+
+ToolFinder checks the loop above against the values in a registered header. Both sets can be empty in this example. The matcher reads facts from the `knowledge` index.
+
+```cpp
+ToolFinder finder(w);
+auto& values = w.list(ast._(w._3_), ast._(w._1_));
+auto& header = compiler.compileAsPrompt(ast.for_("item", values).in(ast._(set1)));
+finder.addPrompt(header);
+auto addFact = [&](CellI& value) {
+    auto& fact = ast.equal(ast.call(ast._(set2), "contains")(id.value, ast._(value)),
+                           ast.true_());
+    finder.addPrompt(compiler.compileAsPrompt(fact));
+};
+auto kind = ToolFinder::DescriptionKind::knowledge;
+addFact(w._3_);
+assert(finder.matchEntries(loop, kind)->empty());
+addFact(w._1_);
+auto result = finder.matchEntries(loop, kind);
+assert(result->size() == 1);
+assert(&(*result)[id.first][id.value][id.effect] == &header);
+```
+
+The `[3, 1]` header matches only if the body matches for both 3 and 1. A separately registered `[3]` header already matches with the first fact alone. An empty list satisfies the condition automatically. A missing header yields no match.
+
+All alternatives within an iteration share a `std::MatchFrame` cell. Its `localScope` edge points to the loop scope. Its `localVars` index maps the symbol of `x` to the registered data cell. The frame is released at the end of the iteration. The result list retains the original `ToolEntry` for the header.
+
 [Back to Get](./index.md)

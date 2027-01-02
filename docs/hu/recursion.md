@@ -41,4 +41,48 @@ A `let_` az aktuális blokkban deklarál változót. A kezdőérték még a kül
 
 A feloldott AST-ben a blokk `localScope` éle egy `std::LocalScope` sejtre mutat. A `symbols` térképben a névhez tartozó `std::LocalSymbol` sejtet találod, a `parent` éllel pedig a külső hatókört éred el. Az `ast::Var.symbol` közvetlenül a szimbólumra mutat. Ugyanez a sejt a kulcs a `Function.localVars` és a `StackFrame.localVars` tárolóban. Rekurzív híváskor a szimbólum közös, az értéket tároló `op::Var` minden keretben külön sejt.
 
+## Lokális változók a promptban
+
+A `compileAsPrompt` minden hívása saját hatókört kap. Egy `ast::Description` promptlistájának elemei közösen használják ezt a hatókört. A példában a `contains` argumentuma a ciklus fejlécéből örökli az `x` típusát.
+
+```cpp
+auto& loop = compiler.compileAsPrompt(
+    ast.for_(ast.var_("x", std.Number)).in(ast._(set1))(
+        ast.equal(ast.call(ast._(set2), "contains")(id.value, ast.var_("x")),
+                  ast.true_())));
+
+auto& item = loop[id.variable];
+auto& argument = loop[id.statement][id.lhs][id.parameters][id.value];
+assert(&item[id.symbol] == &argument[id.symbol]);
+```
+
+A két `op::Var` sejt ugyanarra a `std::LocalSymbol` sejtre mutat. Mindegyiknek saját `state` és `ast` éle van. A ciklus konténerét és az alapértékeket a külső hatókörben oldja fel a fordító. A ciklusváltozó a törzsben látható, és egy belső ciklus árnyékolhatja. Az `unknown_` továbbra is külön ismeretlent jelöl. A prompt fordítása nem futtatja a ciklust, és a `let_` kezdőértékét is kifejezésként őrzi meg.
+
+### A ciklusváltozó értéke illesztéskor
+
+A fenti ciklust a ToolFinder a regisztrált fejléc értékeire ellenőrzi. Az alábbi példában a két halmaz üres is lehet. Az illesztés a `knowledge` indexben tárolt tényeket vizsgálja.
+
+```cpp
+ToolFinder finder(w);
+auto& values = w.list(ast._(w._3_), ast._(w._1_));
+auto& header = compiler.compileAsPrompt(ast.for_("item", values).in(ast._(set1)));
+finder.addPrompt(header);
+auto addFact = [&](CellI& value) {
+    auto& fact = ast.equal(ast.call(ast._(set2), "contains")(id.value, ast._(value)),
+                           ast.true_());
+    finder.addPrompt(compiler.compileAsPrompt(fact));
+};
+auto kind = ToolFinder::DescriptionKind::knowledge;
+addFact(w._3_);
+assert(finder.matchEntries(loop, kind)->empty());
+addFact(w._1_);
+auto result = finder.matchEntries(loop, kind);
+assert(result->size() == 1);
+assert(&(*result)[id.first][id.value][id.effect] == &header);
+```
+
+A `[3, 1]` fejléc csak akkor találat, ha a törzs a 3 és az 1 behelyettesítésével is illeszkedik. A külön regisztrált `[3]` fejléc már az első tény alapján találat. Az üres lista feltétele automatikusan teljesül, hiányzó fejléc esetén nincs találat.
+
+Egy iteráción belül az összes alternatíva ugyanazt a `std::MatchFrame` sejtet látja. A `localScope` él a ciklus hatókörére mutat. A `localVars` indexben az `x` szimbóluma a kulcs, a hozzá tartozó érték a bejegyzett adatsejt. A keret az iteráció végén felszabadul. A találati listában a fejléc eredeti `ToolEntry` sejtje marad.
+
 [Vissza a Get példához](./index.md)

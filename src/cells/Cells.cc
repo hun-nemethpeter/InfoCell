@@ -484,6 +484,11 @@ public:
 };
 }
 
+std::unique_ptr<Index> Index::createOwned(World& w)
+{
+    return std::make_unique<OwnedIndex>(w);
+}
+
 CellI& Object::createStack(CellI& method, CellI* caller)
 {
     auto& w = method.w;

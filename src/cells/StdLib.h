@@ -799,6 +799,7 @@ public:
     Object LocalSymbol;
     Object Map;
     Object Map_Struct_Struct;
+    Object MatchFrame;
     SNumber Number;
     ENumberSign NumberSign;
     Object Stack;

@@ -77,7 +77,7 @@ protected:
 
     void compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolvedScope);
     void compileDescriptionInFunction(Ast::Function& function, Ast::StructBase* astStructPtr = nullptr);
-    CellI& resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr = nullptr);
+    CellI& resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr = nullptr, const LocalResolver* locals = nullptr);
     CellI& compileDescriptionInFunctionAst(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr = nullptr);
     CellI& compilePromptInFunctionAst(CellI& ast);
 

@@ -693,6 +693,7 @@ Std::Std(World& w) :
     LocalSymbol(w, w.std.Struct, "LocalSymbol"),
     Map(w, w.std.Struct, "Map"),
     Map_Struct_Struct(w, w.std.Struct, "Map<Struct, Struct>"),
+    MatchFrame(w, w.std.Struct, "MatchFrame"),
     Number(w, w.std.Struct, "Number"),
     NumberSign(w, w.std.Enum, "NumberSign"),
     Stack(w, w.std.Struct, "Stack"),
@@ -1142,6 +1143,7 @@ void StdLibAst::createOp()
             self()("stores")("place", m_("value"))("value", var_("x")))
 #endif
         .members(
+            member("symbol", "std::LocalSymbol", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.debug),
             member("ast", "ast::Base", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.debug),
             member("state", "State", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
             member("type", "std::Struct", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.constValue),
@@ -1193,6 +1195,7 @@ void StdLibAst::createAst()
 
     astScope.add<Struct>("Description")
         .members(
+            member("localScope", "std::LocalScope"),
             member("consequences", tt_("std::List", "valueType", "Base")),
             member("prompt", tt_("std::List", "valueType", "Base")),
             member("selfBuilders", tt_("std::List", "valueType", "Base")));
@@ -1429,7 +1432,7 @@ void StdLibAst::createAst()
 
     astScope.add<Struct>("VarDecl")
         .members(
-            member("variable", "Var"),
+            member("variable", "std::Cell"),
             member("value", "Base"));
 
     astScope.add<Struct>("While")
@@ -2820,6 +2823,12 @@ StdLibAst::StdLibAst(World& w, Ast::Scope& scope) :
             member("scope", "LocalScope"),
             member("declaration", "ast::Base"));
 
+    stdScope.add<Struct>("MatchFrame")
+        .members(
+            member("parent", "MatchFrame"),
+            member("localScope", "LocalScope"),
+            member("localVars", "Index"));
+
     auto& Number = stdScope.add<Struct>("Number");
     Number
         .members(
@@ -3197,6 +3206,7 @@ StdLib::StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler) :
     compiler.registerBuiltInStruct("std::LocalScope", std.LocalScope);
     compiler.registerBuiltInStruct("std::LocalSymbol", std.LocalSymbol);
     compiler.registerBuiltInStruct("std::Map", std.Map);
+    compiler.registerBuiltInStruct("std::MatchFrame", std.MatchFrame);
     compiler.registerBuiltInStruct("std::Number", std.Number);
     compiler.registerBuiltInStruct("std::Stack", std.Stack);
     compiler.registerBuiltInStruct("std::StackFrame", std.StackFrame);

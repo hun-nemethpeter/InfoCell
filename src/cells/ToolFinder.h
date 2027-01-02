@@ -134,8 +134,6 @@ public:
         {
             and_,
             or_,
-            forHead,
-            forBody,
             push
         };
 
@@ -171,8 +169,7 @@ public:
         void syncMatchState(const SolverStateNode& other);
         SolverStateNode& addNext(SolverStateNode*& solverNodePtr);
         SolverStateNode& addChild();
-        void initForLoopDefaultValues(CellI& currentCell);
-        void addForLoopBody(SolverStateNode& forLoop);
+        CellI* lookupLocal(CellI& variable) const;
         SolverStateNode* step();
         SolverPointer& pointer();
         void pointer(CellI& description);
@@ -192,8 +189,8 @@ public:
         CellI* m_capturedPath      = nullptr;
         CellI* m_capturedValue     = nullptr;
         CellI* m_capturedVar       = nullptr;
-        CellI* m_expectedValue     = nullptr;
-        SolverStateNode* m_forLoop = nullptr;
+        // Borrowed from the iteration. All alternatives see the same immutable bindings.
+        CellI* m_matchFrame = nullptr;
     };
 
 protected:
@@ -220,6 +217,8 @@ protected:
     void addSolver(CellI& description, std::initializer_list<CellI*> steps);
     enum class LookupResult { builders, entries };
     std::unique_ptr<List> findMatches(CellI& description, DescriptionKind kind, LookupResult result);
+    void matchFor(CellI& loop, List& entries);
+    bool matchForBody(CellI& statement, CellI& frame);
     std::vector<CellI*> getSolvers(CellI& description, LookupResult result = LookupResult::builders);
     bool rememberPermutation(ToolIndex& permutations, CellI& description);
     bool isConstantFoldingPossible(CellI& description);
