@@ -87,20 +87,16 @@ public:
     struct SolverStateNode;
     struct SolverState
     {
-        SolverState(CellI* rootNode, ToolFinder& toolFinder, CellI& description);
+        SolverState(CellI* rootNode, ToolFinder& toolFinder, CellI& description, DescriptionKind kind);
 
         void run();
         SolverStateNode& startSolverNode();
         void addNextState(SolverStateNode& solverStateNode);
         void printAsDot();
 
-        std::function<void(std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>>& commandFns, SolverStateNode* solverNodePtr)> m_processFn;
-        std::vector<std::function<void(SolverStateNode& solverNode, CellI& memberName, CellI& memberValue)>> m_commandFns;
-        std::function<bool(CellI& cell, CellI& member)> m_filterFn;
-        std::function<void(SolverStateNode& solverNode)> m_popFn;
+        DescriptionKind m_kind;
         std::function<void(SolverStateNode& solverNode)> m_resultFn;
         ToolFinder& m_toolFinder;
-        CellI& m_description;
         std::unique_ptr<SolverStateNode> m_startSolverNode;
         std::deque<SolverStateNode*> m_nextStates;
         bool m_saveCapturePaths = true;
@@ -212,17 +208,6 @@ protected:
         CellI& m_builder;
     };
 
-    enum class ParamValueKind
-    {
-        NonParamValue,
-        ConstVar,
-        UnknownVar,
-        Self,
-        Return,
-        Parameter,
-        Call
-    };
-
     struct RecombineResult
     {
         bool m_isConstantFoldingPossible = false;
@@ -243,12 +228,10 @@ protected:
     bool checkUnknownsInTool(CellI& effect);
     std::unique_ptr<List> findBuildersForDescription(CellI& description, DescriptionKind descriptionKind);
     virtual void buildTool(const BuildToolInfo& buildToolInfo);
+    class DescriptionKeyBuilder;
     enum class KeyMode { pattern, solver, permutation };
     static KeyMode keyMode(DescriptionKind kind);
     std::unique_ptr<List> descriptionKey(CellI& description, KeyMode mode, Map* memberIds = nullptr);
-    void addKeyWithConstValue(List& path, CellI& key, CellI& value);
-    void addKeyWithParamValue(List& path, CellI& key, CellI& value, ParamValueKind& paramValueKind);
-    void addKeyWithParamValue(List& path, CellI& key, List& values);
     bool checkLiteral(CellI*& node, CellI& value);
     bool checkConstValue(CellI*& node, CellI& value);
     bool checkConstKeyValue(CellI*& node, CellI& key, CellI& value);

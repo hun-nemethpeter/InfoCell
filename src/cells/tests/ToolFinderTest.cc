@@ -135,6 +135,208 @@ public:
 
 } // namespace infocell
 
+namespace {
+std::vector<CellI*> tokens(CellI& list)
+{
+    std::vector<CellI*> result;
+    for (auto& item : list) result.push_back(&item);
+    return result;
+}
+}
+
+TEST_F(ToolFinderTest, PrimitiveDescriptionInputsFollowSchemaOrder)
+{
+    auto& op = std.op;
+    Object x(w, std.Number, "X");
+    auto& unknown = w.op.unknown_(x);
+    auto& one     = w.op.const_(_1_);
+    auto& two     = w.op.const_(_2_);
+
+    // These are the four distinct input layouts of the primitive tools.
+    auto check = [&](CellI& type, CellI& first, CellI* second) {
+        SCOPED_TRACE(type.label());
+        Object expression(w, type);
+        if (&type == &op.Set) expression.set(id.cell, unknown); // construct, not input
+        if (second) expression.set(*second, two);
+        for (auto* operand : std::vector<CellI*> { &one, &unknown, nullptr }) {
+            std::vector<CellI*> expected { &id.op, &id.type, &type };
+            if (operand) {
+                expression.set(first, *operand);
+                expected.insert(expected.end(), { &first, &id.op });
+                if (operand == &one) expected.insert(expected.end(), { &id.value, &_1_ });
+                else expected.push_back(&id.variable);
+            } else {
+                expression.erase(first);
+            }
+            if (second) expected.insert(expected.end(), { second, &id.op, &id.value, &_2_ });
+            EXPECT_EQ(tokens(*descriptionKey(expression, KeyMode::pattern)), expected);
+            EXPECT_EQ(checkUnknownsInTool(expression), operand == &unknown);
+        }
+    };
+    for (auto* type : std::vector<CellI*> { &op.Add, &op.Subtract, &op.Multiply, &op.Divide,
+             &op.And, &op.Or, &op.Equal, &op.NotEqual, &op.Same, &op.NotSame, &op.GreaterThan,
+             &op.GreaterThanOrEqual, &op.LessThan, &op.LessThanOrEqual })
+        check(*type, id.lhs, &id.rhs);
+    for (auto* type : std::vector<CellI*> { &op.Get, &op.Has, &op.Missing, &op.Erase })
+        check(*type, id.cell, &id.key);
+    check(op.Not, id.input, nullptr);
+    check(op.Delete, id.input, nullptr);
+    check(op.Set, id.key, &id.value);
+}
+
+TEST_F(ToolFinderTest, SharedSubexpressionPopsOnlyBeforeNextField)
+{
+    Object pixel(w, w.arc.Color, "pixel");
+    auto& get = w.op.get(w.op.const_(pixel), w.op.const_(id.green));
+    auto& fact = w.op.equal(get, get);
+    auto& expected = w.list(id.op, id.type, std.op.Equal,
+        id.lhs, id.op, id.push, id.op, id.type, std.op.Get,
+        id.cell, id.op, id.value, pixel, id.key, id.op, id.value, id.green, id.op, id.pop,
+        id.rhs, id.op, id.push, id.op, id.type, std.op.Get,
+        id.cell, id.op, id.value, pixel, id.key, id.op, id.value, id.green);
+
+    auto key = descriptionKey(fact, KeyMode::pattern);
+    EXPECT_EQ(tokens(*key), tokens(expected));
+    addPrompt(fact);
+    EXPECT_EQ(tokens((*this)[id.knowledge][id.first][id.value][id.key]), tokens(expected));
+    ASSERT_EQ(matchEntries(fact, DescriptionKind::knowledge)->size(), 1);
+}
+
+TEST_F(ToolFinderTest, CallUsesMethodLiteralAndTypedParameters)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    Object x(w, std.Number, "X");
+    auto& a = w.ast;
+    auto& fact = compiler.compileAsPrompt(a.equal(a.call(a._(container), "contains")(id.value, a.unknown_(x)), a.true_()));
+    auto& parameters = fact[id.lhs][id.parameters];
+    auto& expected = w.list(id.op, id.type, std.op.Equal, id.lhs, id.op, id.push,
+        id.op, id.type, std.op.Call, id.method, w.name("contains"),
+        id.parameters, id.op, id.push, id.op, id.type, parameters.__type__(),
+        id.self, id.op, id.value, container, id.value, id.op, id.variable,
+        id.op, id.pop, id.op, id.pop, id.rhs, id.op, id.value, w.true_);
+
+    EXPECT_TRUE(checkUnknownsInTool(fact));
+    EXPECT_EQ(tokens(*descriptionKey(fact, KeyMode::pattern)), tokens(expected));
+    parameters.set(id.value, w.op.const_(_3_));
+    EXPECT_FALSE(checkUnknownsInTool(fact));
+    addPrompt(fact);
+    ASSERT_EQ(matchEntries(fact, DescriptionKind::knowledge)->size(), 1);
+}
+
+TEST_F(ToolFinderTest, CallWithParameterMapVisitsItsArguments)
+{
+    Object x(w, std.Number, "X");
+    auto& method = w.name("contains");
+    auto& fact = w.op.call(w.op.const_(_1_), w.op.const_(method))(id.value, w.op.unknown_(x));
+    auto& expected = w.list(id.op, id.type, std.op.Call, id.method, method,
+        id.parameters, id.op, id.push, id.op, id.type, fact[id.parameters].__type__(),
+        id.self, id.op, id.value, _1_, id.value, id.op, id.variable);
+    EXPECT_TRUE(checkUnknownsInTool(fact));
+    EXPECT_EQ(tokens(*descriptionKey(fact, KeyMode::pattern)), tokens(expected));
+    addPrompt(fact);
+    auto& query = w.op.call(w.op.const_(_1_), w.op.const_(method))(id.value, w.op.const_(_2_));
+    EXPECT_FALSE(checkUnknownsInTool(query));
+    EXPECT_EQ(matchEntries(query, DescriptionKind::knowledge)->size(), 1);
+    auto& other = w.op.call(w.op.const_(_2_), w.op.const_(method))(id.value, w.op.const_(_2_));
+    EXPECT_EQ(matchEntries(other, DescriptionKind::knowledge)->size(), 0);
+
+    // Follow a captured path back through a parameter map when building a tool.
+    addPrompt(query);
+    auto builders = findBuildersForDescription(fact, DescriptionKind::knowledge);
+    ASSERT_EQ(builders->size(), 1);
+    Object result(w, std.op.ConstVar);
+    buildTool({ result, w.ast.member(id.value), fact, (*builders)[id.first][id.value] });
+    EXPECT_EQ(&result[id.value][id.lhs][id.value], &x);
+    EXPECT_EQ(&result[id.value][id.rhs][id.value], &_2_);
+}
+
+TEST_F(ToolFinderTest, CyclicOperandIsRejectedWithoutChangingTheIndex)
+{
+    Object cycle(w, std.op.Not);
+    cycle.set(id.input, cycle);
+    auto& knowledge = (*this)[id.knowledge];
+    EXPECT_THROW(addPrompt(cycle), const char*);
+    EXPECT_FALSE(knowledge[id.rootNode].has(id.children));
+    EXPECT_THROW(checkUnknownsInTool(cycle), const char*);
+}
+
+TEST_F(ToolFinderTest, MatchCanSkipAnEntireOperand)
+{
+    Object x(w, std.Number, "X");
+    auto& pattern = w.op.equal(w.op.unknown_(x), w.op.const_(_2_));
+    addPrompt(pattern);
+    Object nested(w, std.op.Not);
+    nested.set(id.input, nested);
+    auto& query = w.op.equal(nested, w.op.const_(_2_));
+    auto matches = matchEntries(query, DescriptionKind::knowledge);
+    ASSERT_EQ(matches->size(), 1);
+    EXPECT_EQ(&(*matches)[id.first][id.value][id.effect], &pattern);
+}
+
+TEST_F(ToolFinderTest, BuilderKeepsFirstParameterPathAndReturn)
+{
+    auto& bound = w.ast.parameter(id.key);
+    bound.set(id.value, w.op.const_(_3_));
+    Object get(w, std.op.Get);
+    get.set(id.cell, w.ast.self());
+    get.set(id.key, bound);
+    auto& fact = w.op.equal(get, w.ast.return_());
+    Map paths(w, std.Cell, std.Cell);
+    auto key = descriptionKey(fact, KeyMode::pattern, &paths);
+    auto& expected = w.list(id.op, id.type, std.op.Equal,
+        id.lhs, id.op, id.push, id.op, id.type, std.op.Get,
+        id.cell, id.op, id.variable, id.key, id.op, id.value, _3_, id.op, id.pop,
+        id.rhs, id.op, id.variable);
+    EXPECT_EQ(tokens(*key), tokens(expected));
+    auto path = [&](CellI& slot) {
+        std::vector<CellI*> keys;
+        for (auto& step : paths.getValue(slot)) keys.push_back(&step[id.key]);
+        return keys;
+    };
+    EXPECT_EQ(path(id.self), (std::vector<CellI*> { &id.lhs, &id.cell }));
+    EXPECT_EQ(path(id.key), (std::vector<CellI*> { &id.lhs, &id.key }));
+    EXPECT_EQ(path(id.return_), (std::vector<CellI*> { &id.rhs }));
+
+    Map repeated(w, std.Cell, std.Cell);
+    auto& both = w.op.equal(w.ast.member(id.key), w.ast.parameter(id.key));
+    descriptionKey(both, KeyMode::pattern, &repeated);
+    EXPECT_EQ(&repeated.getValue(id.key)[id.first][id.value][id.key], &id.lhs);
+}
+
+TEST_F(ToolFinderTest, ConstantFoldingUsesTheSameNestedInputs)
+{
+    Object x(w, std.Number, "X");
+    auto& sum = w.op.add(w.op.const_(_1_), w.op.const_(_2_));
+    auto& equation = w.op.equal(w.op.unknown_(x), sum);
+    EXPECT_TRUE(isConstantFoldingPossible(equation));
+    EXPECT_TRUE(sum.missing(id.value));
+    EXPECT_EQ(&doConstantFolding(equation), &equation);
+    EXPECT_EQ(&equation[id.rhs].__type__(), &std.op.ConstVar);
+    EXPECT_EQ(&equation[id.rhs][id.value], &_3_);
+    EXPECT_FALSE(isConstantFoldingPossible(equation));
+    EXPECT_EQ(&equation[id.lhs][id.value], &x);
+}
+
+TEST_F(ToolFinderTest, SolverAndPermutationRetainSlotIdentity)
+{
+    Object x(w, std.Number, "X");
+    Object constant(w, std.op.ConstVar);
+    auto& unknown = w.op.unknown_(x);
+    auto& equation = w.op.equal(unknown, constant);
+    auto& solverKey = w.list(id.op, id.type, std.op.Equal,
+        id.lhs, id.op, id.push, id.op, id.type, std.op.UnknownVar, id.op, id.pop,
+        id.rhs, id.op, id.push, id.op, id.type, std.op.ConstVar, id.op, id.pop);
+    auto& permutationKey = w.list(id.op, id.type, std.op.Equal, id.lhs, unknown, id.rhs, constant);
+    EXPECT_EQ(tokens(*descriptionKey(equation, KeyMode::solver)), tokens(solverKey));
+    EXPECT_EQ(tokens(*descriptionKey(equation, KeyMode::permutation)), tokens(permutationKey));
+    addSolver(equation, {});
+    auto& query = w.op.equal(unknown, w.op.const_(_3_));
+    EXPECT_EQ(matchEntries(query, DescriptionKind::solver)->size(), 1);
+    auto& swapped = w.op.equal(w.op.const_(_3_), unknown);
+    EXPECT_TRUE(matchEntries(swapped, DescriptionKind::solver)->empty());
+}
+
 TEST_F(ToolFinderTest, Serialize_ForLoopHeaderWithDefaultValues)
 {
     Compiler compiler(w);
@@ -158,6 +360,32 @@ TEST_F(ToolFinderTest, Serialize_ForLoopHeaderWithDefaultValues)
         EXPECT_EQ(&*token, &expectedId);
         ++token;
     }
+}
+
+TEST_F(ToolFinderTest, MatchForBodyWithTypedLocal)
+{
+    Compiler compiler(w);
+    Set container(w, std.Number);
+    auto& a = w.ast;
+    auto& header = compiler.compileAsPrompt(a.for_(a.var_("item", std.Number), w.list(a._(_1_))).in(a._(container)));
+    addPrompt(header);
+    auto& loop = compiler.compileAsPrompt(a.for_(a.var_("item", std.Number)).in(a._(container))(
+        a.equal(a.call(a._(container), "contains")(id.value, a.var_("item", std.Number)), a.true_())));
+    auto& body = loop[id.statement];
+    auto& local = body[id.lhs][id.parameters][id.value];
+    ASSERT_EQ(&local.__type__(), &std.op.Var);
+    auto& fact = compiler.compileAsPrompt(a.equal(a.call(a._(container), "contains")(id.value, a._(_1_)), a.true_()));
+    addPrompt(fact);
+    EXPECT_NO_THROW(findBuildersForDescription(loop, DescriptionKind::knowledge));
+
+    addPrompt(body);
+    auto matches = matchEntries(body, DescriptionKind::knowledge);
+    ASSERT_EQ(matches->size(), 1);
+    EXPECT_EQ(&(*matches)[id.first][id.value][id.effect], &body);
+    local.set(id.value, _2_);
+    EXPECT_EQ(matchEntries(body, DescriptionKind::knowledge)->size(), 1);
+    local.set(id.type, std.Boolean);
+    EXPECT_TRUE(matchEntries(body, DescriptionKind::knowledge)->empty());
 }
 
 TEST_F(ToolFinderTest, SerializeUsesRegisteredKnowledgeKey)
@@ -382,6 +610,11 @@ TEST_F(ToolFinderTest, KnowledgeRetainsBothAPrefixAndItsExtension)
     EXPECT_EQ(&knowledge.getValue(prefixKey), &entry);
     EXPECT_EQ(&entry[id.effect], &prefix);
     EXPECT_EQ(&knowledge.getValue(extendedKey)[id.effect], &extended);
+    auto prefixMatches = matchEntries(prefix, DescriptionKind::knowledge);
+    ASSERT_EQ(prefixMatches->size(), 1);
+    EXPECT_EQ(&(*prefixMatches)[id.first][id.value], &entry);
+    auto& reordered = header(w.list(w.ast._(_1_), w.ast._(_3_)));
+    EXPECT_TRUE(matchEntries(reordered, DescriptionKind::knowledge)->empty());
     CellI* node = &knowledge[id.rootNode];
     for (auto& token : prefixKey) {
         node = &(*node)[id.children][token];
