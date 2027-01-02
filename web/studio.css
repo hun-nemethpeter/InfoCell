@@ -166,3 +166,48 @@ dialog:has(#studio) .scroll{padding:0}
  #studio:has(#stExercise:not([hidden])) #stExpr{white-space:normal;max-height:4.2em;overflow-wrap:anywhere}
  #stExercise #stQuestion{font-size:.72rem}
 }
+
+/* Personal lessons use the same AST canvas as the built-in exercises. */
+#studio #stMy{color:#096952;border-color:#abd8c9;background:#f0fbf6}
+#stPersonal,#stFacts,.stCreate,.stBook{display:flex;align-items:center;gap:6px;min-width:0}
+#stPersonal{flex-shrink:0;padding:9px 18px;font-size:.81rem;background:#e8f7f1;border-top:1px solid #d5eee4}
+#stPersonal input,#stPersonal button{font-size:inherit;height:34px}
+#stTitle{flex:2;font-weight:650;color:#075b49}
+#stNote{flex:3}
+#stSaved{color:#067158;padding-inline:5px}
+#stSaved.changed{color:#93531a}
+#stPersonal button,#stFacts button,.stCreate button:not(.primary){background:white;border:1px solid #cbdbf3;color:#234b95}
+#stPersonal #stSave{background:#08775e;color:white;border-color:#08775e}
+#stPersonal #stSave:hover{background:#045d49}
+#studio:has(#stPersonal:not([hidden])) #stView{min-height:clamp(170px,25dvh,240px)}
+#stPersonal #stExport:hover,#stFacts button:hover:not(:disabled),.stCreate button:not(.primary):hover{background:#f3f7ff}
+#stExercise:has(#stFacts:not([hidden])){grid-template-columns:auto auto minmax(0,1fr) auto auto}
+#stFacts button{padding-inline:8px;gap:4px}
+#stFacts #stRemoveFact{color:#9e3045}
+#stLibrary{width:min(540px,94vw)}
+.stShelf{overflow:auto;padding:16px 20px 20px;font-size:.84rem;color:var(--dim)}
+.stShelf p{line-height:1.55;margin-top:12px}
+.stShelf h3{margin:18px 0 7px;font-size:.89rem;color:var(--ink)}
+.stCreate{flex-wrap:wrap}
+.stCreate button{font-size:.82rem;padding-inline:10px}
+#stLibraryError:not(:empty){padding:8px 10px;margin-top:10px;background:#fff2df;color:#874611;border-radius:8px}
+.stBook{border-top:1px solid var(--line);padding-block:3px}
+.stBook button:first-child{min-width:0;flex:1;align-items:stretch;flex-direction:column;text-align:left;gap:4px;color:#234b95}
+.stBook b,.stBook small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stBook small{color:var(--dim);font-family:var(--mono)}
+#tfGuide>div:first-child{overflow-wrap:anywhere;min-width:0}
+#tfGuide .tfFacts{max-height:12vh;overflow:auto}
+@media(max-width:1110px){
+ #stExercise:has(#stFacts:not([hidden])){grid-template-columns:auto minmax(0,1fr) auto auto}
+ #stFacts{justify-content:center}
+}
+@media(max-width:680px){
+ #studio #stMy{order:2}
+ #stPersonal{padding:7px;gap:4px;flex-wrap:wrap;font-size:.74rem}
+ #stPersonal input,#stPersonal button{padding:5px 7px;height:30px}
+ #stPersonal #stNote{order:1;flex-basis:100%}
+ #stSave svg{display:none}
+ #stExercise:has(#stFacts:not([hidden])){grid-template-columns:minmax(0,1fr) auto}
+ #stFacts button{flex:auto}
+ .stShelf{padding:12px}
+}

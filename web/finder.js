@@ -127,7 +127,8 @@ function showToolFinder(){
   });
   lessonMenu.append(group)
  });
- const lessonQuery=()=>session.finderInputs.find(i=>i.source==='lesson'&&i.finder===state.finder&&i.query);
+ const customGuide=()=>session.studio?.guides?.get(state.finder);
+ const lessonQuery=()=>customGuide()||session.finderInputs.find(i=>i.source==='lesson'&&i.finder===state.finder&&i.query);
  let before=false,marked=new Set(),busy=false;
  state.inputs??={};
  const currentInput=()=>session.finderInputs.find(item=>item.id===+input.value&&(!item.tool||item.source===state.index));
@@ -179,6 +180,7 @@ function showToolFinder(){
   $('tfEdit').disabled=before||!item;
   $('tfEdit').title=item?.lesson?L('Szerkesztés az AST nézetben','Edit in AST view'):'';
   const hint=before?L('Az előző állapotot látod. Az Utána gombbal térhetsz vissza.','Viewing the previous state. Select After to return.') :
+   customGuide()?L('A saját példa tényeit az AST nézetben szerkesztheted.','Edit facts for this lesson in AST view.') :
    lesson?L('A példa tényei rögzítettek. Saját tények felvételéhez nyiss új, üres ToolFindert.','Lesson facts are fixed. Create an empty ToolFinder to register your own facts.') :
    item?.queryOnly?L('A blokk feltételeit a Match együtt vizsgálja.','Match evaluates all the conditions in the block together.') :
    empty?L('Előbb regisztrálj eszközöket a Következmények vagy az Önépítők fülön.','Register tools under Consequences or Self-builders first.') :
@@ -193,12 +195,12 @@ function showToolFinder(){
   const lesson=lessonQuery(),r=state.comparison?.result;
   guide.hidden=!lesson||state.index!=='knowledge';
   if(guide.hidden){guide.replaceChildren();return}
-  const n=lesson.lesson,[title,question,answer]=lessons[n-1];
+  const n=lesson.lesson,[title,question,answer]=n?lessons[n-1]:[lesson.title,lesson.note,lesson.note];
   const solved=!before&&r?.action==='match'&&r.input===lesson.id;
-  const facts=session.finderInputs.filter(i=>i.finder===state.finder&&!i.query);
+  const facts=lesson.facts||session.finderInputs.filter(i=>i.finder===state.finder&&!i.query).map(i=>i.id);
   guide.innerHTML='<div><b>'+esc(title)+'</b> '+esc(solved?answer:question)+'</div>'+
    '<div class="tfFacts"><strong>'+L('Tények','Facts')+'</strong>'+
-   facts.map(i=>'<button data-jump="'+i.id+'" title="#'+i.id+'">'+esc(nameOf(i.id))+'</button>').join('')+'</div>'+
+   facts.map(id=>'<button data-jump="'+id+'" title="#'+id+'">'+esc(session.studio?.titles.get(id)||nameOf(id))+'</button>').join('')+'</div>'+
    '<div class="tfQuery">'+jump(lesson.id)+(solved?'':
     +input.value===lesson.id?' → Match':before?'':'<button data-use="'+lesson.id+'">'+L('Kérdés visszaállítása','Restore query')+'</button>')+'</div>'+
    (n<lessons.length?'<button id="tfNext" '+(before?'disabled':'')+'>'+L('Következő','Next')+' '+icon('arrow',14)+'</button>':'')
@@ -311,7 +313,7 @@ function showToolFinder(){
   updateActions();report();render(false)
  };
  function instances(){
-  $('tfInstance').replaceChildren(...Array.from(live,([id,name])=>new Option(name+'  ·  #'+id,id)));
+  $('tfInstance').replaceChildren(...Array.from(live,([id,name])=>new Option((session.studio?.guides?.get(id)?.title||name)+'  ·  #'+id,id)));
   $('tfInstance').value=state.finder
  }
  function sizeOf(id){return label(getEdge(id,'size'))||'0'}
@@ -537,7 +539,7 @@ function showToolFinder(){
   resetComparison();
   state.finder=+e.target.value;
   const lesson=lessonQuery();
-  if(lesson)selectLesson(lesson);
+  if(lesson)selectLesson({finder:state.finder,id:lesson.id});
   else selectIndex(state.index)
  };
  $('tfNew').onclick=async()=>{

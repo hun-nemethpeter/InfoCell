@@ -30,17 +30,29 @@ struct Engine {
     Studio studio{w};
     FinderLab finderLab{w, studio};
     std::vector<std::unique_ptr<ToolFinder>> finders;
-    std::map<std::pair<int, std::vector<Id>>, Id> factCopies;
+    std::map<std::pair<std::string, std::vector<Id>>, Id> factCopies;
+    std::set<Id> customFinders;
     Id id(CellI& c) { return w.registry.id(&c); }
 
     // Build an editable knowledge index only after every fact has compiled.
     // Re-running a query with unchanged facts keeps the same finder.
     void copyFacts(const Json& edit, Json& result) {
-        const auto number = edit.at("lesson").get<int>();
         const auto& facts = edit.at("facts");
         if (!facts.is_array() || facts.empty() || facts.size() > 16)
             throw std::invalid_argument("Invalid lesson fact list");
-        finderLab.loadLesson(number);
+        std::string name;
+        if (edit.contains("custom")) {
+            // A draft number belongs to this editor session only. It never
+            // names a built-in lesson or crosses the file boundary.
+            const auto& draft = edit.at("custom");
+            if (edit.contains("lesson") || !draft.is_number_unsigned() || draft == 0)
+                throw std::invalid_argument("Invalid custom lesson");
+            name = "AST " + std::to_string(draft.get<uint64_t>());
+        } else {
+            const auto number = edit.at("lesson").get<int>();
+            finderLab.loadLesson(number);
+            name = "Match " + std::to_string(number);
+        }
         std::vector<Id> inputs;
         for (const auto& tree : facts) {
             auto fact = studio.run(*program, {{"action","compileAsPrompt"},{"tree",tree}});
@@ -54,14 +66,15 @@ struct Engine {
         }
         // Two lessons may start with identical facts. Registrations made in
         // one personal copy must not affect another exercise.
-        auto key = std::make_pair(number, inputs);
+        auto key = std::make_pair(name, inputs);
         auto it = factCopies.find(key);
         if (it == factCopies.end()) {
             auto finder = std::make_unique<ToolFinder>(w);
             for (auto input : inputs) finder->addPrompt(*w.registry.find(input));
-            finder->label("Match " + std::to_string(number) + " · ToolFinder " + std::to_string(finders.size() + 1));
+            finder->label(name + " · ToolFinder " + std::to_string(finders.size() + 1));
             finders.push_back(std::move(finder));
             it = factCopies.emplace(std::move(key), id(*finders.back())).first;
+            if (edit.contains("custom")) customFinders.insert(it->second);
         }
         result["finderId"] = it->second;
         result["factInputs"] = inputs;
@@ -273,8 +286,13 @@ struct Engine {
             out["finderInputs"] = finderLab.inputs(program.get(), libraries);
             for (const auto& item : studio.inputs) out["finderInputs"].push_back(item);
         }
-        if (req.contains("finder"))
-            out["finderResult"] = finderLab.run(req.at("finder"), out.at("finderInputs"));
+        if (req.contains("finder")) {
+            const auto& operation = req.at("finder");
+            // The editable AST is the source of truth for these facts.
+            if (operation.at("action") == "register" && customFinders.contains(operation.at("finder").get<Id>()))
+                throw std::invalid_argument("Edit custom lesson facts in the AST editor");
+            out["finderResult"] = finderLab.run(operation, out.at("finderInputs"));
+        }
         if(req.value("snapshot",true)){
             graph.read();
             out["read"]={{"millis",graph.millis},{"materialized",graph.lazyCreated},{"bytes",graph.data.size()*sizeof(Id)}};

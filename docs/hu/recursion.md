@@ -193,4 +193,15 @@ Nyisd meg az **AST / OP → AST → 16 oktatópélda** listát. A ToolFinder bem
 
 Új promptot a sejttípus menüjéből építhetsz. A **let · VarDecl** lokális változót deklarál, a **Var** hivatkozik rá, a **for · For** ciklust hoz létre. A fejlécnek lehet rendezett értéklistája törzs nélkül. A törzzsel rendelkező ciklusból az értéklista elhagyható. A **Table** az A és B tábla eredeti sejtjei közül választ.
 
+### Saját oktatópélda mentése és betöltése {#my-lessons}
+
+1. Nyisd meg az **AST / OP → AST → Saját példák → Új példa** menüt. Adj címet a példának. A mellette lévő mezőben megadhatod a feladat szövegét.
+2. A kezdő kérdés `pixel.green = X`, az első tény `pixel.green = 5`. A **+ Tény** gombbal adj hozzá még egy tényt, és írd át az értékét 7-re. A **Szerkesztés** listában válthatsz a kérdés és a tények között. A kijelölt tényt másolhatod, előrébb hozhatod vagy törölheted.
+3. Kattints a **Mentés** gombra. Töltsd újra az oldalt, majd a **Saját példák → Mentett példák** alatt nyisd meg a címet. A **Kérdés a ToolFinderbe → Match** két külön kötést ad, `X = 5` és `X = 7`. A **Tudás** fülön a tényekre kattintva megvizsgálhatod a sejteket.
+4. Próbáld ki a **Saját példák → Másolat készítése** gombot a 15. oktatópéldán is. A másolat megőrzi a beágyazott ciklust és mindkét fejlécet. Módosítsd a belső ciklus változóját, majd mentsd el az új változatot.
+
+**Hol marad meg a példa?** A Mentés az aktuális böngésző helyi tárába írja a címet, a feladatot, a kérdés AST-jét és az 1–16 tény rendezett listáját. Az újabb mentés ugyanazt a példát frissíti. A nem mentett vázlatok a World újraépítéséig érhetők el. A saját példa tényeit az AST nézetben módosíthatod. A keresés ugyanabban a Worldben, külön ToolFinderben fut.
+
+**Átvitel másik gépre.** A **JSON** gomb letölti az aktuális példát. A **Saját példák → JSON betöltése** új vázlatként nyitja meg a fájlt. Kattints a **Mentés** gombra, ha a helyi tárban is meg szeretnéd őrizni. A fájl a ciklusok értéklistáit és az ismeretlenek sorszámát is tartalmazza. A program élő sejtazonosítói csak az aktuális Worldben érvényesek, ezért a szerkesztő betöltés után a kereséshez újra lefordítja a kifejezéseket. Ha a böngésző tiltja a helyi tárolást, a JSON-fájl akkor is használható.
+
 [Vissza a Get példához](./index.md)

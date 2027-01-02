@@ -206,6 +206,7 @@ function showStudio(title,input,root){
     <button class="outline" id="stNew">${icon('blank',16)}${L('Új','New')}</button>
     <select id="stSample" aria-label="${L('Minták','Examples')}"></select>
     <select id="stLesson" aria-label="${L('Oktatópéldák','Guided examples')}"></select>
+    <button id="stMy" class="outline">${icon('book',16)}${L('Saját példák','My lessons')}</button>
     ${inputId?'<button class="outline" id="stImport">'+icon('load',16)+L('Bemenet másolása','Copy input')+'</button>':''}
     <div class="stTools">
      <button id="stUndo" title="${undo} (Ctrl+Z)" aria-label="${undo}">${icon('undo',16)}</button>
@@ -218,8 +219,21 @@ function showStudio(title,input,root){
      <button class="primary" id="stPrompt" data-action="compileAsPrompt">compileAsPrompt ${icon('arrow',15)}</button>
     </div>
    </div>
+   <div id="stPersonal" hidden>
+    <input id="stTitle" maxlength="100" placeholder="${L('Példa címe','Lesson title')}" aria-label="${L('Példa címe','Lesson title')}">
+    <input id="stNote" maxlength="300" placeholder="${L('Feladat vagy magyarázat (opcionális)','Task or hint (optional)')}" aria-label="${L('Feladat','Task')}">
+    <span id="stSaved"></span>
+    <button id="stSave" title="${L('Mentés ebben a böngészőben','Save in this browser')}">${icon('check',16)}${L('Mentés','Save')}</button>
+    <button id="stExport" title="${L('Példa letöltése JSON-fájlként','Download lesson as JSON')}">${icon('save',16)}JSON</button>
+   </div>
    <div id="stExercise" hidden>
     <div><b id="stTopic"></b><span id="stQuestion"></span></div>
+    <div id="stFacts" hidden>
+     <button id="stAddFact">${icon('plus',15)}${L('Tény','Fact')}</button>
+     <button id="stCopyFact" title="${L('Tény másolása','Duplicate fact')}">${icon('layers',15)}${L('Másolat','Duplicate')}</button>
+     <button id="stMoveFact" title="${L('Tény előre','Move fact up')}" aria-label="${L('Tény előre','Move fact up')}">↑</button>
+     <button id="stRemoveFact" title="${L('Tény törlése','Remove fact')}" aria-label="${L('Tény törlése','Remove fact')}">${icon('trash',15)}</button>
+    </div>
     <label for="stPart">${L('Szerkesztés','Edit')}</label>
     <select id="stPart"></select>
     <button id="stRestore" title="${L('A kiválasztott rész eredeti állapota','Restore the selected part')}">${icon('undo',14)} ${L('Eredeti','Restore')}</button>
@@ -245,7 +259,8 @@ function showStudio(title,input,root){
     <div id="stSelection"></div>
    </div>
    <div class="stFoot"><span id="stMessage" role="status"></span><div id="stResult"></div></div>
-  </div>`);
+  </div>
+  <dialog id="stLibrary" aria-labelledby="stLibraryTitle"></dialog>`);
  const panel=$('studio'),view=$('stView'),tree=$('stTree'),samples=$('stSample');
  const msg=$('stMessage'),result=$('stResult');
  const values={Number:0,Bool:true,Key:'green',Object:'pixel',UnknownVar:'X',Parameter:'key'};
@@ -267,18 +282,12 @@ function showStudio(title,input,root){
  const lessonMenu=$('stLesson'),partMenu=$('stPart');
  lessonMenu.add(new Option(lessons.length+L(' oktatópélda…',' guided examples…'),'0'));
  lessons.forEach(([title],i)=>lessonMenu.add(new Option((i+1)+'. '+title,i+1)));
- // All parts come from the live prompt graph. Keep a separate history for
- // each part, including a pristine draft for restoration and comparison.
- const syntax=({folded,args,...data})=>({...data,args:args.map(syntax)});
- const changed=part=>JSON.stringify(syntax(part.tree))!==part.initial;
+ const changed=part=>JSON.stringify(studioSyntax(part.tree))!==part.initial;
  function selectExercise(number,id){
   let book=state.exercises.get(number);
   if(!book){
    const inputs=session.finderInputs.filter(i=>i.lesson===number).sort((a,b)=>b.query-a.query);
-   const parts=inputs.map(item=>{
-    const tree=studioProjection(item.id);
-    return {tree,initial:JSON.stringify(syntax(tree)),id:item.id,undo:[],redo:[],selected:'r',scale:1}
-   });
+   const parts=inputs.map(item=>lessonPart(studioProjection(item.id),item.id));
    book={number,parts,part:0,finder:inputs[0].finder};
    state.exercises.set(number,book)
   }
@@ -300,24 +309,62 @@ function showStudio(title,input,root){
    msg.textContent=err.message
   }finally{panel.inert=false;panel.setAttribute('aria-busy',false)}
  }
+ function showSaved(){
+  if(!exercise?.custom)return;
+  const saved=exercise.saved===JSON.stringify(lessonDraft(exercise));
+  $('stSaved').textContent=saved?L('Mentve','Saved'):L('● Vázlat','● Draft');
+  $('stSaved').className=saved?'':'changed'
+ }
+ $('stLibrary').onclose=showSaved;
+ $('stTitle').oninput=e=>{exercise.title=e.target.value;showSaved()};
+ $('stNote').oninput=e=>{exercise.note=e.target.value;showSaved()};
  function showExercise(){
+  const personal=!!exercise?.custom;
   lessonMenu.hidden=!ast;
+  $('stMy').hidden=!ast;
+  $('stPersonal').hidden=$('stFacts').hidden=!personal;
+  $('stTopic').parentElement.hidden=personal;
   lessonMenu.value=exercise?.number||0;
   $('stExercise').hidden=!exercise;
   if($('stImport'))$('stImport').hidden=input?.lesson?exercise?.number!==input.lesson:!!exercise;
   if(!exercise)return;
   const {number,part,parts}=exercise;
-  const [title,question]=lessons[number-1];
-  $('stTopic').textContent=number+'. '+title;
-  $('stQuestion').textContent=question;
+  if(personal){
+   $('stTitle').value=exercise.title;
+   $('stNote').value=exercise.note;
+   $('stAddFact').disabled=parts.length>maxLessonFacts;
+   $('stCopyFact').disabled=!part||$('stAddFact').disabled;
+   $('stMoveFact').disabled=part<2;
+   $('stRemoveFact').disabled=!part||parts.length<=2;
+   showSaved()
+  }else{
+   const [title,question]=lessons[number-1];
+   $('stTopic').textContent=number+'. '+title;
+   $('stQuestion').textContent=question
+  }
   partMenu.replaceChildren(...parts.map((d,i)=>new Option(
     (changed(d)?'● ':'')+(i?L('Tény ','Fact ')+i:L('Kérdés','Query'))+' · '+studioExpression(d.tree),i)));
   partMenu.value=part;
   partMenu.title=partMenu.selectedOptions[0].text;
   $('stRestore').disabled=!changed(draft);
-  $('stTry').title=parts.slice(1).some(changed)?
+  $('stTry').title=personal||parts.slice(1).some(changed)?
    L('A módosított tények saját ToolFinderbe kerülnek.','Edited facts open in a separate ToolFinder.'):
    L('A kérdés az eredeti tényekkel nyílik meg.','Open the query with the original facts.')
+ }
+ function changeFacts(action){
+  const {parts,part}=exercise;
+  if(action==='stRemoveFact'){
+   if(!confirm(L('Törlöd a kijelölt tényt?','Remove the selected fact?')))return;
+   parts.splice(part,1);
+   exercise.part=Math.min(part,parts.length-1)
+  }else if(action==='stMoveFact'){
+   [parts[part-1],parts[part]]=[parts[part],parts[part-1]];
+   exercise.part--
+  }else{
+   const tree=action==='stCopyFact'?studioSyntax(draft.tree):studioSamples(true).fact;
+   exercise.part=parts.push(lessonPart(tree))-1
+  }
+  render(true)
  }
  function exitExercise(){
   if(!exercise)return;
@@ -356,14 +403,14 @@ function showStudio(title,input,root){
  const option=(value,text=value)=>'<option value="'+esc(value)+'">'+esc(text)+'</option>';
  function choices(wrap,path){
   const group=(title,kinds)=>'<optgroup label="'+title+'">'+kinds.map(k=>option(k)).join('')+'</optgroup>';
-  const method=path==='r'?['Function']:[];
+  const method=path==='r'&&!exercise?.custom?['Function']:[];
   const local=ast&&!isMethod()?'<optgroup label="'+L('Prompt és lokális változók','Prompt and locals')+'">'+
    (wrap?'':option('Var','Var')+option('Table',L('Table · tábla','Table')))+
    option('VarDecl','let · VarDecl')+option('For','for · For')+'</optgroup>':'';
   if(isMethod()&&path!=='r')method.push(...(ast?['Self','Member']:[]),'Call');
   return (method.length&&!wrap?group(L('Metódus','Method'),method):'')+
-   (wrap?'':group(L('Értékek','Values'),Object.keys(values).filter(k=>ast||k!=='Parameter')))+
-   group(L('Műveletek','Operations'),Object.keys(schema))+group(L('Vezérlés','Control flow'),flow)+local
+   (wrap?'':group(L('Értékek','Values'),Object.keys(values).filter(k=>exercise?.custom?!['Reference','Parameter'].includes(k):ast||k!=='Parameter')))+
+   group(L('Műveletek','Operations'),Object.keys(schema))+group(L('Vezérlés','Control flow'),exercise?.custom?['Block']:flow)+local
  }
  function slots(node){
   const {kind,args}=node;
@@ -521,6 +568,7 @@ function showStudio(title,input,root){
    incomplete?L('Adj a for ciklushoz törzset vagy értéklistát.','Add a body or an ordered list of values to for.'):
    localIssue?localIssue:
    r?L('Elkészült. A sejteket az azonosítójukra kattintva vizsgálhatod meg.','Ready. Select an ID to inspect its cell.'):
+   exercise?.custom?L('A Mentés a kérdést és az összes tényt elmenti. A kereséshez küldd át a kérdést a ToolFinderbe.','Save keeps the query and all facts. Send the query to ToolFinder to try it.'):
    exercise&&exercise.parts.slice(1).some(changed)?L('A Kérdés a ToolFinderbe a szerkesztett tényekből saját keresőt készít.','Query in ToolFinder uses a separate finder for the edited facts.'):
    exercise?.number===16?L('Az X melletti sorszámmal összekötheted vagy különválaszthatod a két ismeretlent.','Change the number beside X to link or separate the unknowns.'):
    promptOnly?L('A deklaráció átnevezése követi a hatókört. A compileAsPrompt a kijelölt részt fordítja.','Renaming a declaration respects its scope. compileAsPrompt compiles the selected part.'):
@@ -603,14 +651,17 @@ function showStudio(title,input,root){
   node.value=node.kind==='Bool'?el.value==='true':node.kind==='Number'||node.kind==='Reference'?(el.value===''?'':Number(el.value)):el.value;
   refresh()
  }
- async function run(action,tryQuery=false){
+ async function run(action,tryQuery=false,openPart=0){
   panel.inert=true;panel.setAttribute('aria-busy',true);
   msg.textContent=L('Sejtek létrehozása és gráffrissítés…','Creating cells and reading graph…');
   try{
    const target=tryQuery?exercise.parts[0]:draft;
    const facts=tryQuery?exercise.parts.slice(1):[];
-   const requestData={studio:{action,tree:syntax(target.tree)}};
-   if(facts.some(changed))requestData.studioFacts={lesson:exercise.number,facts:facts.map(part=>syntax(part.tree))};
+   const requestData={studio:{action,tree:studioSyntax(target.tree)}};
+   if(tryQuery&&exercise.custom){
+    const data=readLesson(JSON.stringify(lessonDraft(exercise)),schema);
+    requestData.studioFacts={custom:exercise.custom,facts:data.facts}
+   }else if(facts.some(changed))requestData.studioFacts={lesson:exercise.number,facts:facts.map(part=>studioSyntax(part.tree))};
    const response=await request(requestData);
    if(!response)return;
    const r=response.studioResult;
@@ -639,7 +690,7 @@ function showStudio(title,input,root){
     if(r.function)state.records.set(r.function,record)
    }
    if(panel.isConnected&&dlg.open){
-    if(tryQuery)useFinder(r);
+    if(tryQuery)useFinder(r,openPart);
     else render(true)
    }
   }catch(err){
@@ -668,19 +719,23 @@ function showStudio(title,input,root){
     'Append these cells to the existing program. Editing starts a new World and clears the current drafts, pinned cells and custom ToolFinders.'),
    L('Hozzáadás','Append'),()=>{dlg.close();loadGraph(next)})
  }
- function useFinder(result=draft.result){
-  const id=result.op;
+ function useFinder(result=draft.result,openPart=0){
+  const id=openPart?result.factInputs[openPart-1]:result.op;
   const ui=session.finderUI??={index:'knowledge',detail:false};
   const item=session.finderInputs.find(i=>i.id===id);
   if(exercise){
-   ui.finder=result.finderId&&exercise.parts.slice(1).some(changed)?result.finderId:exercise.finder;
+   ui.finder=result.finderId&&(exercise.custom||exercise.parts.slice(1).some(changed))?result.finderId:exercise.finder;
    ui.detail=false;
    ui.index='knowledge';
-   state.handoff={id,finder:ui.finder,exercise,part:exercise.parts.findIndex(d=>d.result===result)}
+   if(exercise.custom){
+    state.guides??=new Map();
+    state.guides.set(ui.finder,{id:result.op,exercise,title:exercise.title,note:exercise.note,facts:result.factInputs})
+   }
+   state.handoff={id,finder:ui.finder,exercise,part:openPart||exercise.parts.findIndex(d=>d.result===result)}
   }
   if(item.knowledgeOnly||item.queryOnly||ui.index==='solvers'&&!item.equation)ui.index='knowledge';
   ui.inputs??={};
-  if(ui.index==='knowledge'&&session.finderInputs.some(i=>i.source==='lesson'&&i.finder===ui.finder))ui.lessonInput=id;
+  if(ui.index==='knowledge'&&(state.guides?.has(ui.finder)||session.finderInputs.some(i=>i.source==='lesson'&&i.finder===ui.finder)))ui.lessonInput=id;
   else{
    ui.inputs[ui.index]=id;
    ui.inputs.knowledge=id
@@ -805,6 +860,16 @@ function showStudio(title,input,root){
    return change(key.slice(0,key.lastIndexOf('.')),copy)
   }
   switch(b.id){
+   case 'stMy':return openLessonLibrary(state,exercise,schema,book=>{state.exercise=book;render(true)});
+   case 'stAddFact':case 'stCopyFact':case 'stRemoveFact':case 'stMoveFact':return changeFacts(b.id);
+   case 'stSave':case 'stExport':
+    try{
+     const download=b.id==='stExport';
+     saveLesson(exercise,schema,download);refresh();
+     msg.textContent=download?L('A JSON-fájl letöltése elindult.','JSON download started.'):
+      L('A kérdés és a tények mentve ebben a böngészőben.','Query and facts saved in this browser.')
+    }catch(err){msg.className='stWarning';msg.textContent=err.message}
+    break;
    case 'stAst':case 'stOp':state.mode=b.id==='stAst'?'ast':'op';render();break;
    case 'stRestore':change('r',JSON.parse(draft.initial),true);break;
    case 'stTry':return run('compileAsPrompt',true);
@@ -819,6 +884,7 @@ function showStudio(title,input,root){
    case 'stScale':zoom(1);break;
    case 'stFit':fit();break;
    case 'stFinder':
+    if(exercise?.custom)return run('compileAsPrompt',true,exercise.part);
     if(exercise&&exercise.part===0&&exercise.parts.slice(1).some(changed))return run('compileAsPrompt',true);
     useFinder();break;
    case 'stCanvas':return openOnCanvas();
@@ -832,11 +898,18 @@ function showStudio(title,input,root){
   }
  };
  panel.onkeydown=e=>{
+  if(e.target.matches('#stTitle,#stNote'))return;
   if((e.ctrlKey||e.metaKey)&&['z','y'].includes(e.key.toLowerCase())){
    e.preventDefault();history(e.shiftKey||e.key.toLowerCase()==='y')
   }
  };
+ const guide=state.guides?.get(session.finderUI?.finder);
  if(input?.lesson)selectExercise(input.lesson,inputId);
+ else if(inputId&&guide&&(inputId===guide.id||guide.facts.includes(inputId))){
+  state.exercise=guide.exercise;
+  state.exercise.part=inputId===guide.id?0:Math.min(guide.facts.indexOf(inputId)+1,state.exercise.parts.length-1);
+  state.mode='ast'
+ }
  else if(inputId&&state.handoff?.id===inputId&&state.handoff.finder===session.finderUI?.finder){
   state.exercise=state.handoff.exercise;
   state.exercise.part=Math.max(0,state.handoff.part);

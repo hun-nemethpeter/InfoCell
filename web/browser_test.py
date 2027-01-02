@@ -555,6 +555,121 @@ with sync_playwright() as pw:
             wait()
             assert page.locator(".pixels button").count()==3600
             print("PASS ARC-AGI · 4 × 30 × 30",page.evaluate("[session.stats,session.read]"),flush=True)
+        # set_content uses an opaque origin. Saving a file must still work
+        # when this browser refuses access to persistent storage.
+        if page.is_visible("#dialog"):
+            page.click("#cancel")
+        page.click("#studioOpen")
+        page.click("#stAst")
+        page.click("#stMy")
+        page.click("#stCreate")
+        page.click("#stSave")
+        assert page.is_visible("#stSaved.changed") and "JSON" in page.inner_text("#stMessage")
+        with page.expect_download() as fallback:
+            page.click("#stExport")
+        assert json.loads(fallback.value.path().read_bytes())["version"] == 1
+        assert not errors,errors
+
+        # Give the offline bundle a stable test origin so localStorage survives
+        # a real reload. All requests are fulfilled from the local HTML.
+        page.route("https://lab.test/**", lambda route: route.fulfill(
+            path=root/"doc"/f"OpActivator.{lang}.html", content_type="text/html"))
+        page.goto("https://lab.test/")
+        wait()
+        page.click("#studioOpen")
+        page.click("#stMy")
+        page.click("#stCreate")
+        title = 'Two facts <X> · Árvíz'
+        page.fill("#stTitle", title)
+        page.fill("#stNote", "Which values match Y?")
+        page.fill('[data-literal="r.1"]', "Y")
+        page.click("#stAddFact")
+        page.fill('[data-literal="r.1"]', "7")
+        page.click("#stMoveFact")
+        assert page.input_value("#stPart") == "1"
+        page.click("#stCopyFact")
+        page.fill('[data-literal="r.1"]', "8")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.click("#stRemoveFact")
+        assert page.locator("#stPart option").count() == 3
+        page.click("#stSave")
+        assert page.locator("#stSaved.changed").count() == 0
+        # Update the same record, then export it as a portable example.
+        page.fill('[data-literal="r.1"]', "9")
+        page.click("#stSave")
+        with page.expect_download() as exported:
+            page.click("#stExport")
+        file = exported.value.path().read_bytes()
+        doc = json.loads(file)
+        assert doc["title"] == title and doc["query"]["args"][1]["value"] == "Y"
+        assert [f["args"][1]["value"] for f in doc["facts"]] == [7, 9]
+        page.reload()
+        wait()
+        page.click("#studioOpen")
+        page.click("#stMy")
+        assert page.locator(".stBook").count() == 1
+        page.click(".stBook button:first-child")
+        assert page.input_value("#stTitle") == title
+        assert page.input_value("#stNote") == doc["note"]
+        page.click("#stTry")
+        wait()
+        operation("Match")
+        assert title in page.inner_text("#tfGuide") and page.is_disabled("#tfRegister")
+        assert page.locator(".tfFacts button").count() == 2
+        assert all(y in page.inner_text("#tfSolutions") for y in ("Y = 7", "Y = 9"))
+        page.click("#tfEdit")
+        page.fill('[data-literal="r.1"]', "Z")
+        page.click("#stMy")
+
+        def upload_lesson(content):
+            page.locator("#stFile").set_input_files({
+                "name": "example.lesson.json", "mimeType": "application/json", "buffer": content})
+
+        invalid = dict(doc, facts=[doc["facts"][0], {"kind":"Reference", "value":1, "args":[]}])
+        upload_lesson(json.dumps(invalid).encode())
+        page.wait_for_selector("#stLibraryError:not(:empty)")
+        assert page.input_value('[data-literal="r.1"]') == "Z"
+        upload_lesson(file)
+        page.wait_for_selector("#stLibrary", state="hidden")
+        assert page.input_value('[data-literal="r.1"]') == "Y"
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("$('studio').scrollWidth <= $('studio').clientWidth")
+        page.select_option("#stPart", "1")
+        assert page.input_value('[data-literal="r.1"]') == "7"
+        page.fill('[data-literal="r.1"]', "6")
+        page.click("#stSave")
+        page.click("#stTry")
+        wait()
+        operation("Match")
+        assert all(y in page.inner_text("#tfSolutions") for y in ("Y = 6", "Y = 9"))
+        assert "Y = 7" not in page.inner_text("#tfSolutions")
+        page.click("#tfEdit")
+        page.click("#stMy")
+        assert page.locator(".stBook .icon").count() == 2
+        page.locator(".stBook button:first-child").filter(has_text="green = Z").click()
+        assert page.input_value('[data-literal="r.1"]') == "Z"
+        page.click("#stMy")
+        page.once("dialog", lambda dialog: dialog.accept())
+        page.locator(".stBook .icon").first.click()
+        assert page.locator(".stBook .icon").count() == 1
+        page.click("#stCloseLibrary")
+        page.select_option("#stLesson", "15")
+        wait()
+        page.click("#stMy")
+        page.click("#stClone")
+        page.fill("#stTitle", "Nested")
+        assert "for i in B" in page.inner_text("#stExpr")
+        page.click("#stSave")
+        page.reload()
+        wait()
+        page.click("#studioOpen")
+        page.click("#stMy")
+        page.locator(".stBook button:first-child").filter(has_text="Nested").click()
+        page.click("#stTry")
+        wait()
+        operation("Match")
+        assert "X = 5" in page.inner_text("#tfSolutions")
+        print(lang, "PASS create, save, reload, copy and import personal AST lessons, facts, isolation and Match", flush=True)
         assert not errors,errors
         page.close()
     browser.close()

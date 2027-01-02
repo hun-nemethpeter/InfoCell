@@ -9,9 +9,9 @@ const editor=read('editor.js');
 const bridge=read('bridge.js');
 const samples=Function("const L=(hu,en)=>en;"+
  editor.slice(editor.indexOf('const kinds='),editor.indexOf('const $=id=>')).replace('@@LINES@@','{}')+
- read('model.js')+read('studio.js')+read('transfer.js')+
+ read('model.js')+read('studio.js')+read('custom-lessons.js')+read('transfer.js')+
  'let session,graphView;'+bridge.slice(bridge.indexOf('function readGraph'),bridge.indexOf('function liveId'))+
- '\nreturn {draft,demo,demos,K,studioSamples,studioProgram,project:(state,id)=>{session=state;return studioProjection(id)}}')();
+ '\nreturn {draft,demo,demos,K,studioSamples,studioProgram,lessonPart,lessonDraft,readLesson,project:(state,id)=>{session=state;return studioProjection(id)}}')();
 function program(example) {
  const g=samples.demo(example);
  return {...samples.draft(g),start:g.start,steps:20000}
@@ -441,6 +441,9 @@ async function run(){
   return solutionRows(operation('match',result.op,'knowledge',finder))
  }
  const assignments=rows=>rows.map(row=>row.solution).sort();
+ const decodeLesson=text=>samples.readLesson(text,editor.studioTypes);
+ const customRequest=({query,facts},custom)=>({studio:{action:'compileAsPrompt',tree:query},studioFacts:{custom,facts},snapshot:false});
+ const customLesson=(data,custom)=>send(customRequest(data,custom)).studioResult;
  const lessonIds=new Set();
  for(const [index,expected] of expectedLessons.entries()){
   const number=index+1;
@@ -475,6 +478,19 @@ async function run(){
   const againstOriginal=runLesson(answer,lesson.finder);
   assert.deepEqual(assignments(againstOriginal),expected,'Recompiled query '+number);
   assert.deepEqual(againstOriginal.map(row=>row.entries),rows.map(row=>row.entries));
+  // Persist the actual editor projection, including the distinction between
+  // missing defaults and an ordered header, without retaining live IDs.
+  const parts=[tree,...facts].map(t=>samples.lessonPart(structuredClone(t),lesson.input));
+  parts[0].tree.folded=true;
+  const file=JSON.stringify(samples.lessonDraft({title:'Lesson '+number,note:'Test',parts}));
+  const restored=decodeLesson(file);
+  assert.deepEqual(restored.query,tree);
+  assert.deepEqual(restored.facts,facts);
+  const own=customLesson(restored,number);
+  assert.notEqual(own.finderId,answer.finderId);
+  assert.deepEqual(assignments(runLesson(own)),expected,'Saved lesson '+number);
+  assert.equal(customLesson(restored,number).finderId,own.finderId);
+  invalid({finder:{finder:own.finderId,action:'register',index:'knowledge',input:own.factInputs[0]}});
   if(number===16){
    const {edge}=graph(send({stability:true}));
    const keys=id=>list(edge,edge(id,'asts')).map(expr=>edge(edge(expr,'rhs'),'value'));
@@ -493,6 +509,32 @@ async function run(){
   }
  }
  const variable=name=>leaf('Var',name);
+ const personal={title:'New',note:'',parts:[samples.studioSamples(true).query,fact].map(t=>samples.lessonPart(t))};
+ const doc=samples.lessonDraft(personal);
+ const firstCustom=customLesson(doc,101);
+ assert.notEqual(customLesson(doc,102).finderId,firstCustom.finderId);
+ const alt={...doc,facts:[node('Equal',getPixel,num(9))]};
+ const edited=customLesson(alt,101);
+ assert.notEqual(edited.finderId,firstCustom.finderId);
+ assert.deepEqual(assignments(runLesson(edited)),['X=9']);
+ assert.deepEqual(assignments(runLesson(firstCustom)),['X=5']);
+ assert.throws(()=>decodeLesson('bad JSON'));
+ const malformed=[
+  {format:'graph'},{version:2},{title:' '},{facts:[]},{facts:Array(17).fill(fact)},
+  {facts:[fact,null]},{facts:[node('Block',fact)]},{query:{...doc.query,id:1}},
+  {query:node('Equal',leaf('Reference',1),num(2))},{query:node('Equal',variable('lost'),num(2))},
+  {query:node('For',variable('i'),leaf('Table','A'))},{query:node('Equal',num(5))},
+  {query:node('Block',...Array(256).fill(fact))},{query:node('Equal',getPixel,{...leaf('UnknownVar','X'),slot:3})},
+  {query:node('Equal',getPixel,num(2147483648))},{query:node('constructor')},{query:node('While',num(1),fact)}
+ ];
+ for(const change of malformed)assert.throws(()=>decodeLesson(JSON.stringify({...doc,...change})));
+ for(const id of [0,-1,'1',null])invalid(customRequest(doc,id));
+ invalid(customRequest({...doc,facts:[]},101));
+ invalid(customRequest({...doc,facts:Array(17).fill(fact)},101));
+ const ambiguous=customRequest(doc,101);
+ ambiguous.studioFacts.lesson=1;
+ invalid(ambiguous);
+ console.log('PASS · personal lesson format, all 16 round trips, validation, finder reuse and isolation');
  const {tree:local,lesson:letLesson}=lessonDrafts.get(12);
  assert.equal(local.args[1].kind,'VarDecl');
  local.args[1].args[1]=num(3);

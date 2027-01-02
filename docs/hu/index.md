@@ -18,7 +18,7 @@ A **Sejtböngészőben** nyisd meg a két célsejtet, és hasonlítsd össze az 
 
 Nyisd meg a **ToolFinder → 16 oktatópélda** listát, és válaszd a 2. példát. Kattints a **Match** gombra, majd az **X = 5** vagy az **X = 7** megoldásra. A gráfon megnézheted a kiválasztott megoldást és az azt igazoló tényt. Az 5. példában két ténynek kell ugyanazt az értéket igazolnia. [Kövesd a kötéseket a gráfon](./recursion.md#a-matchresult-bejarasa).
 
-[Mind a 16 példát szerkesztheted az AST nézetben](./recursion.md#edit-lessons), majd kipróbálhatod a saját kérdéseidet és tényeidet.
+[Mind a 16 példát szerkesztheted az AST nézetben](./recursion.md#edit-lessons), majd kipróbálhatod a saját kérdéseidet és tényeidet. [Saját példát is menthetsz és betölthetsz](./recursion.md#my-lessons).
 
 ## Get kifejezés szerkesztése
 

@@ -18,7 +18,7 @@ Open both targets in the **Cell browser** and compare their IDs. Use the circula
 
 Open **ToolFinder → 16 guided examples** and choose example 2. Run **Match**, then select **X = 5** or **X = 7**. The graph shows the selected solution and the fact behind it. In example 5 two facts must agree on one value. [Follow the binding cells](./recursion.md#inspect-a-matchresult).
 
-[Edit all 16 examples in the AST view](./recursion.md#edit-lessons) and test your own queries and facts.
+[Edit all 16 examples in the AST view](./recursion.md#edit-lessons) and test your own queries and facts. [Save and load your own lessons](./recursion.md#my-lessons).
 
 ## Edit a Get expression
 

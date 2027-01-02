@@ -193,4 +193,15 @@ Open **AST / OP → AST → 16 guided examples**. You can also click **AST / OP*
 
 To make a new prompt, use the cell type menu. **let · VarDecl** declares a local, **Var** reads one, and **for · For** creates a loop. A header can have an ordered list of values and no body. A loop with a body can omit the list. Use **Table** to select A or B by cell identity.
 
+### Save and load your own lesson {#my-lessons}
+
+1. Choose **AST / OP → AST → My lessons → New lesson**. Give the lesson a title. Use the field next to it to describe the task.
+2. Start with the query `pixel.green = X` and the fact `pixel.green = 5`. Use **+ Fact** to add another fact and change its value to 7. Use **Edit** to switch between the query and the facts. You can duplicate a fact, move it up or remove it.
+3. Click **Save**. Reload the page and open the title under **My lessons → Saved lessons**. Choose **Query in ToolFinder → Match** to see two separate bindings, `X = 5` and `X = 7`. Click a fact under **Knowledge** to inspect its cells.
+4. Try **My lessons → Make a copy** on guided example 15. The copy keeps the nested loop and both headers. Rename the inner loop variable and save your version.
+
+**Where is the lesson stored?** Save writes the title, task, query AST and ordered list of 1–16 facts to this browser’s local storage. Saving again updates the same lesson. Unsaved drafts last until the World is rebuilt. Edit your facts in AST view. The search uses a separate ToolFinder in the same World.
+
+**Transfer to another device.** Click **JSON** to download the current lesson. Choose **My lessons → Load JSON** to open the file as a new draft. Click **Save** to keep it in local storage. The file preserves loop defaults and the numbers distinguishing same-name unknowns. Live cell IDs belong to one World, so the editor recompiles the expressions for the search after loading. JSON files also work when the browser blocks local storage.
+
 [Back to Get](./index.md)
