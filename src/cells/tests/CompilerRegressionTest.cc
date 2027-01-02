@@ -1,0 +1,377 @@
+#include "CellTestBase.h"
+#include "cells/OpActivator.h"
+
+#include <stdexcept>
+#include <vector>
+
+namespace infocell::cells::test {
+namespace {
+
+class CompilerRegressionTest : public CellTest
+{
+protected:
+    Ast::Scope root{ w, "root" };
+    Ast::Scope& scope = root.add<Ast::Scope>("sample");
+    Library library{ w, root, "sample" };
+    Compiler compiler{ w };
+
+    void declareBox()
+    {
+        auto& box = scope.add<Ast::StructT>("Box");
+        box.templateParams(ast.parameterDeclaration("T", ast._(std.Struct)));
+        box.addMember(ast.member("item", ast.templateParam(w.name("T"))));
+    }
+
+    void declareUseOfBox()
+    {
+        scope.add<Ast::Function>("use")
+            .parameters(ast.parameterDeclaration("arg", ast.templatedType("Box", "T", ast._(std.Number))))
+            .instructions(ast.return_());
+    }
+
+    Object makeList()
+    {
+        return Object(w, getStruct(w.templateId("std::List", id.valueType, std.Cell)), w.name("constructor"));
+    }
+
+    void runLoop(Ast::For& loop)
+    {
+        scope.add<Ast::Function>("run").instructions(loop);
+        compiler.compile(library);
+        auto& fn = library.getFunction("sample::run");
+        fn.createSelfStack();
+        OpActivator runner(fn);
+        constexpr int maxSteps = 20000;
+        for (int step = 0; step < maxSteps && !runner.finished(); ++step) {
+            runner.step();
+        }
+        EXPECT_TRUE(runner.finished()) << "Loop exceeded " << maxSteps << " interpreter steps";
+        Object::clearStack(fn);
+    }
+};
+
+TEST_F(CompilerRegressionTest, StandalonePromptResolvesQualifiedType)
+{
+    auto& source = ast.typeName("std::Number");
+    auto& prompt = compiler.compileAsPrompt(source);
+    EXPECT_EQ(&prompt.__type__(), &std.op.ConstVar);
+    EXPECT_EQ(&prompt[id.state], &std.op.State.ready);
+    EXPECT_EQ(&prompt[id.value], &std.Number);
+    EXPECT_EQ(&prompt[id.type], &std.Number.__type__());
+    EXPECT_EQ(&prompt[id.ast][id.type], &prompt[id.type]);
+    EXPECT_FALSE(source.has(id.value));
+    EXPECT_FALSE(source.has(id.type));
+}
+
+TEST_F(CompilerRegressionTest, PromptUsesExplicitLibraryOnlyForThisCall)
+{
+    scope.add<Ast::Struct>("Record");
+    {
+        Compiler builder(w);
+        builder.compile(library);
+    }
+    auto& record = library.getStruct("sample::Record");
+    auto& name   = ast.typeName("sample::Record");
+    auto& result = compiler.compileAsPrompt(ast.block(ast.equal(name, ast._(record))), library);
+    EXPECT_EQ(&result[id.lhs][id.value], &record);
+    EXPECT_EQ(&result[id.lhs][id.type], &record.__type__());
+    EXPECT_EQ(&result[id.lhs][id.value], &result[id.rhs][id.value]);
+    EXPECT_THROW(compiler.compileAsPrompt(name), std::invalid_argument);
+    EXPECT_EQ(&compiler.compileAsPrompt(ast.typeName("std::Number"))[id.value], &std.Number);
+}
+
+TEST_F(CompilerRegressionTest, UncompiledPromptTypeDoesNotCreateAPlaceholder)
+{
+    scope.add<Ast::Struct>("Pending");
+    auto& name = ast.typeName("sample::Pending");
+    EXPECT_THROW(compiler.compileAsPrompt(name, library), std::invalid_argument);
+    EXPECT_TRUE(library.structs().empty());
+    compiler.compile(library);
+    EXPECT_EQ(&compiler.compileAsPrompt(name, library)[id.value], &library.getStruct("sample::Pending"));
+}
+
+TEST_F(CompilerRegressionTest, ForwardReferencesSurviveCompilerDestruction)
+{
+    auto& holder = scope.add<Ast::Struct>("Holder");
+    holder.addMember(ast.member("record", ast.typeName("Record")));
+    holder.addMember(ast.member("kind", ast.typeName("RecordKind")));
+    scope.add<Ast::Struct>("Record");
+    scope.add<Ast::Enum>("RecordKind").values(ast.enumValue("first"));
+    {
+        Compiler builder(w);
+        builder.compile(library);
+    }
+
+    auto& members = static_cast<Map&>(library.getStruct("sample::Holder")[id.members]);
+    auto& record  = library.getStruct("sample::Record");
+    auto& kind    = library.getStruct("sample::RecordKind");
+    EXPECT_EQ(&members.getValue(w.name("record"))[id.type], &record);
+    EXPECT_EQ(&members.getValue(w.name("kind"))[id.type], &kind);
+    EXPECT_FALSE(record.has(id.incomplete));
+    EXPECT_FALSE(kind.has(id.incomplete));
+    EXPECT_EQ(&compiler.compileAsPrompt(ast.typeName("sample::RecordKind"), library)[id.value], &kind);
+}
+
+TEST_F(CompilerRegressionTest, NestedForLoopsVisitEveryPair)
+{
+    auto outer  = makeList();
+    auto inner  = makeList();
+    auto visits = makeList();
+    outer.method(w.name("add"), { id.value, _1_ });
+    outer.method(w.name("add"), { id.value, _2_ });
+    inner.method(w.name("add"), { id.value, _3_ });
+    inner.method(w.name("add"), { id.value, _4_ });
+
+    auto& record = ast.block(
+        ast.call(ast._(visits), "add")(id.value, *ast.var_("x")),
+        ast.call(ast._(visits), "add")(id.value, *ast.var_("y")));
+    auto& innerLoop = ast.for_("y").in(ast._(inner))(record);
+    runLoop(ast.for_("x").in(ast._(outer))(innerLoop));
+
+    std::vector<CellI*> actual;
+    for (auto& value : visits) {
+        actual.push_back(&value);
+    }
+    const std::vector<CellI*> expected{ &_1_, &_3_, &_1_, &_4_, &_2_, &_3_, &_2_, &_4_ };
+    EXPECT_EQ(actual, expected);
+}
+
+TEST_F(CompilerRegressionTest, ContinueAdvancesToNextElement)
+{
+    auto input  = makeList();
+    auto visits = makeList();
+    Index processed(w);
+    input.method(w.name("add"), { id.value, _1_ });
+    input.method(w.name("add"), { id.value, _2_ });
+
+    // Skip only the first visit. A stalled iterator then repeats the first
+    // element once instead of spinning indefinitely.
+    auto& body = ast.block(
+        ast.call(ast._(visits), "add")(id.value, *ast.var_("x")),
+        ast.if_(ast.same(ast.get(ast._(visits), ast._(id.size)), ast._(_1_))).then_(ast.continue_()),
+        ast.set(ast._(processed), *ast.var_("x"), ast._(true_)));
+    runLoop(ast.for_("x").in(ast._(input))(body));
+
+    EXPECT_EQ(&visits[id.size], &_2_);
+    EXPECT_FALSE(processed.has(_1_));
+    EXPECT_TRUE(processed.has(_2_));
+}
+
+TEST_F(CompilerRegressionTest, TemplateOnlyScopeCompilesSpecialization)
+{
+    declareBox();
+    declareUseOfBox();
+    compiler.compile(library);
+
+    auto& type = library.getFunction("sample::use")[id.parameters][w.name("arg")][id.type];
+    auto& key  = w.templateId("sample::Box", w.name("T"), std.Number);
+    EXPECT_FALSE(type.has(id.incomplete));
+    ASSERT_TRUE(library.structs().hasKey(key));
+    EXPECT_EQ(&library.getStruct(key), &type);
+    ASSERT_TRUE(type.has(id.members));
+    auto& members = static_cast<Map&>(type[id.members]);
+    ASSERT_TRUE(members.hasKey(w.name("item")));
+    EXPECT_EQ(&members.getValue(w.name("item"))[id.type], &std.Number);
+}
+
+TEST_F(CompilerRegressionTest, TemplateOnlyScopeCompilesMethodAndDescription)
+{
+    declareBox();
+    scope.getItem<Ast::StructT>("Box").addMethod("check")
+        .descriptionBegin()
+            .consequences(ast.equal(ast._(_1_), ast._(_1_)))
+        .descriptionEnd()
+        .instructions(ast.return_());
+    declareUseOfBox();
+    {
+        Compiler builder(w);
+        builder.compile(library);
+    }
+
+    ASSERT_FALSE(scope.has(id.structs));
+    auto& box = library.getStruct(w.templateId("sample::Box", w.name("T"), std.Number));
+    ASSERT_TRUE(box.has(id.methods));
+    auto& method = static_cast<Map&>(box[id.methods]).getValue(w.name("check"));
+    ASSERT_TRUE(method.has(id.op));
+    ASSERT_TRUE(method.has(id.description));
+    auto& effect = method[id.description][id.consequences][id.first][id.value];
+    EXPECT_EQ(&effect.__type__(), &std.op.Equal);
+    EXPECT_EQ(&effect[id.lhs][id.value], &_1_);
+    EXPECT_EQ(&library.toolFinder()[id.tools][id.first][id.value], &method);
+}
+
+TEST_F(CompilerRegressionTest, PromptDoesNotReinstantiateCompiledTemplates)
+{
+    // Ensure the specialization is complete before testing compiler reuse.
+    scope.add<Ast::Struct>("Sibling");
+    declareBox();
+    declareUseOfBox();
+    compiler.compile(library);
+    auto& key = w.templateId("sample::Box", w.name("T"), std.Number);
+    auto& box = library.getStruct(key);
+    ASSERT_FALSE(box.has(id.incomplete));
+
+    try {
+        auto& prompt = compiler.compileAsPrompt(ast._(_1_));
+        ASSERT_TRUE(prompt.has(id.value));
+        EXPECT_EQ(&prompt[id.value], &_1_);
+    } catch (const char* message) {
+        FAIL() << "Compiling a constant prompt after Box<Number> failed with " << message;
+    }
+    EXPECT_EQ(&library.getStruct(key), &box);
+}
+
+TEST_F(CompilerRegressionTest, NestedSpecializationStaysInRequestingScope)
+{
+    scope.add<Ast::Struct>("Sibling");
+    declareBox();
+    auto& wrapper = scope.add<Ast::StructT>("Wrapper");
+    wrapper.templateParams(ast.parameterDeclaration("T", ast._(std.Struct)));
+    wrapper.addMember(ast.member("box", ast.templatedType("Box", "T", ast.templateParam(w.name("T")))));
+    scope.add<Ast::Function>("use")
+        .parameters(ast.parameterDeclaration("arg", ast.templatedType("Wrapper", "T", ast._(std.Number))))
+        .instructions(ast.return_());
+    auto& other = root.add<Ast::Scope>("other");
+    compiler.compile(library);
+
+    auto& key = w.templateId("Box", w.name("T"), std.Number);
+    EXPECT_TRUE(static_cast<Ast::Scope&>(scope[id.resolvedScope]).hasItem<Ast::Struct>(key));
+    EXPECT_FALSE(static_cast<Ast::Scope&>(other[id.resolvedScope]).hasItem<Ast::Struct>(key));
+}
+
+TEST_F(CompilerRegressionTest, ExistingVariableDoesNotHideNewFunction)
+{
+    scope.add<Ast::Var>("v");
+    compiler.compile(library);
+    auto& variable = library.getVariable("sample::v");
+
+    scope.add<Ast::Function>("added").instructions(ast.return_());
+    compiler.compile(library);
+
+    EXPECT_EQ(&library.getVariable("sample::v"), &variable);
+    EXPECT_TRUE(library.functions().hasKey(w.name("sample::added")));
+}
+
+TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnTypedParameter)
+{
+    scope.add<Ast::Function>("bad")
+        .parameters(ast.parameterDeclaration("x", ast._(std.Number)))
+        .instructions(
+            ast.call(ast.parameter(w.name("x")), "add")("other", ast._(_1_)),
+            ast.call(ast.parameter(w.name("x")), "noSuchMethod"));
+
+    // checkMethodCall reports the missing method before calling panic().
+    // A failure on the valid call or an unrelated crash must not pass.
+    EXPECT_DEATH(compiler.compile(library), "Method 'noSuchMethod' doesn't exist in type");
+}
+
+// Inspect the intermediate AST and isolate the lifetime of the compiler's tables.
+class CompilerProbe : public Compiler
+{
+public:
+    using Compiler::Compiler;
+    using Compiler::instantiateAst;
+    using Compiler::instantiateTemplateParamType;
+
+    void populateTables(Ast::Scope& scope, Ast::KVPair& entry)
+    {
+        m_scope         = &scope;
+        m_resolvedScope = &scope;
+        auto& key       = entry[id.key][id.name];
+        m_earlyStructs.add(key, entry);
+        m_earlyEnumValues.add(key, w.true_);
+        registerEarlyStructs();
+        m_structs.add(key, entry[id.value]);
+        instantiateTemplateInstances();
+        getOrCreateStructReference(key, m_unknownInstances, [&](CellI&) -> CellI& { return entry[id.value]; });
+    }
+};
+
+TEST_F(CompilerRegressionTest, InstantiationPreservesTypeName)
+{
+    CompilerProbe probe(w);
+    Map arguments(w, std.Cell, std.Cell);
+    auto& name = ast.typeName("std::Number");
+    try {
+        auto& copy = probe.instantiateAst(name, std.Cell, arguments);
+        EXPECT_NE(&copy, &name);
+        ASSERT_TRUE(copy.has(id.name));
+        EXPECT_EQ(&copy[id.name], &w.name("Number"));
+        ASSERT_TRUE(copy.has(id.scopes));
+        EXPECT_EQ(&copy[id.scopes][id.first][id.value], &w.name("std"));
+    } catch (const char* message) {
+        FAIL() << "Copying the type name std::Number failed with " << message;
+    }
+}
+
+TEST_F(CompilerRegressionTest, SubstitutionPreservesTemplateNamespace)
+{
+    CompilerProbe probe(w);
+    Map arguments(w, std.Cell, std.Cell);
+    arguments.add(w.name("T"), ast._(std.Number));
+    auto& type = ast.templatedType("std::List", "valueType", ast.templateParam(w.name("T")));
+    auto& copy = probe.instantiateTemplateParamType(type, std.Cell, arguments);
+
+    EXPECT_NE(&copy, &type);
+    EXPECT_NE(&copy[id.parameters], &type[id.parameters]);
+    EXPECT_EQ(&type[id.parameters][id.first][id.value][id.type].__type__(), &std.ast.TemplateParam);
+    EXPECT_EQ(&copy[id.id], &w.name("List"));
+    EXPECT_EQ(&copy[id.parameters][id.first][id.value][id.type][id.value], &std.Number);
+    ASSERT_TRUE(copy.has(id.scopes));
+    EXPECT_EQ(&copy[id.scopes][id.first][id.value], &w.name("std"));
+}
+
+TEST_F(CompilerRegressionTest, SubstitutionPreservesNestedAndUnqualifiedNames)
+{
+    CompilerProbe probe(w);
+    Map arguments(w, std.Cell, std.Cell);
+    arguments.add(w.name("T"), ast._(std.Number));
+    auto& plain = ast.typeName("Record");
+    auto& copy  = probe.instantiateAst(plain, std.Cell, arguments);
+    EXPECT_EQ(&copy[id.name], &plain[id.name]);
+    EXPECT_FALSE(copy.has(id.scopes));
+
+    auto& nested = ast.templatedType("lib::model::Entry", "value", ast.templateParam(w.name("T")));
+    auto& outer  = ast.templatedType("Box", "item", nested);
+    auto& result = probe.instantiateTemplateParamType(outer, std.Cell, arguments);
+    EXPECT_FALSE(result.has(id.scopes));
+    auto& item = result[id.parameters][id.first][id.value][id.type];
+    EXPECT_EQ(&item[id.id], &nested[id.id]);
+    EXPECT_EQ(&item[id.scopes][id.first][id.value], &w.name("lib"));
+    EXPECT_EQ(&item[id.scopes][id.last][id.value], &w.name("model"));
+    EXPECT_EQ(&item[id.parameters][id.first][id.value][id.type][id.value], &std.Number);
+}
+
+TEST_F(CompilerRegressionTest, DestroyingEmptyCompilerReleasesWorkingTables)
+{
+    {
+        Compiler warmup(w);
+    }
+    const int before = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 100; ++i) {
+        Compiler temporary(w);
+    }
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+}
+
+TEST_F(CompilerRegressionTest, PopulatedTablesReleaseOnlyBookkeepingOnUnwind)
+{
+    auto& entry = ast.kvPair(ast.typeName("Record"), std.Number);
+    auto build = [&](bool fail) {
+        CompilerProbe temporary(w);
+        temporary.populateTables(scope, entry);
+        if (fail) throw std::runtime_error("stop compilation");
+    };
+    build(false);
+    const int before = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) {
+        build(false);
+        EXPECT_THROW(build(true), std::runtime_error);
+    }
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, before);
+    EXPECT_EQ(&entry[id.value], &std.Number);
+    EXPECT_EQ(&entry[id.key][id.name], &w.name("Record"));
+}
+
+} // namespace
+} // namespace infocell::cells::test

@@ -22,10 +22,19 @@ Compiler::Compiler(World& w) :
     std(w.std),
     m_earlyStructs(w, std.Cell, std.KVPair, "earlyStructs"),
     m_earlyEnumValues(w, std.Cell, std.Cell, "earlyEnumValues"),
-    m_structs(*new TrieMap(w, std.Cell, std.Struct, "structs")),
-    m_unknownStructs(*new TrieMap(w, std.Cell, std.Struct, "unknownStructs")),
-    m_unknownInstances(*new TrieMap(w, std.Cell, std.Struct, "unknownInstances"))
+    m_structs(w, std.Cell, std.Struct, "structs"),
+    m_unknownStructs(w, std.Cell, std.StructReference, "unknownStructs"),
+    m_unknownInstances(w, std.Cell, std.StructReference, "unknownInstances")
 {
+}
+
+Compiler::~Compiler()
+{
+    m_unknownInstances.clear();
+    m_unknownStructs.clear();
+    m_structs.clear();
+    m_earlyEnumValues.clear();
+    m_earlyStructs.clear();
 }
 
 void Compiler::compile(Library& library)
@@ -79,13 +88,22 @@ Object& Compiler::compileAsDescription(Ast::Base& description, Ast::Function& as
 
 Object& Compiler::compileAsPrompt(Ast::Base& prompt)
 {
+    return compileAsPrompt(prompt, w.stdLib());
+}
+
+Object& Compiler::compileAsPrompt(Ast::Base& prompt, Library& library)
+{
+    if (&library.w != &w || &prompt.w != &w || !library.has(id.scope)) {
+        throw std::invalid_argument("A prompt needs a library scope in the same World");
+    }
+
     // Even a bare expression needs a fresh lexical root. All entries in a
     // single description share it, and no binding is stored on the source.
     auto& resolved = *new Ast::Description(w);
     LocalResolver locals(resolved);
     auto& entries = *new List(w, std.ast.Base);
     auto addEntry = [&](CellI& entry) {
-        entries.add(resolveDescriptionTypesInFunctionCode(entry, nullptr, nullptr, &locals));
+        entries.add(resolveDescriptionTypesInFunctionCode(entry, nullptr, nullptr, &locals, &library));
     };
     if (&prompt.__type__() != &std.ast.Description) {
         addEntry(prompt);
@@ -150,7 +168,7 @@ CellI& Compiler::reigisterStructBeforeCompilation(CellI& structAst)
         auto& unresolvedStruct = *new Object(w, std.Struct, fmt::format("{}", structId.label()));
         unresolvedStruct.set(id.incomplete, w.true_);
 
-        m_earlyStructs.add(structId, w.ast.kvPair(structAst, unresolvedStruct));
+        m_earlyStructs.add(structId, m_earlyEntries.emplace_back(w, structAst, unresolvedStruct));
         return unresolvedStruct;
     }
 }
@@ -198,7 +216,7 @@ void Compiler::registerBuiltInStruct(const std::string& fullName, CellI& compile
     }
     idCell.label(ss.str());
     compiledStruct.set(id.incomplete, w.true_);
-    m_earlyStructs.add(idCell, w.ast.kvPair(w.ast.typeName(fullName), compiledStruct));
+    m_earlyStructs.add(idCell, m_earlyEntries.emplace_back(w, w.ast.typeName(fullName), compiledStruct));
 }
 
 void Compiler::registerBuiltInEnumValue(const std::string& fullName, CellI& compiledEnumValue)
@@ -277,7 +295,7 @@ void Compiler::registerEarlyStructs()
 
         TRACE(compileStruct, "early struct: {}", earlyStructKV[id.key].label());
 
-        auto& structReference = *new Object(w, std.StructReference);
+        auto& structReference = m_structReferences.emplace_back(w, std.StructReference);
         structReference.set(id.value, compiledStruct);
         structReference.set(id.id, structId);
 
@@ -312,10 +330,6 @@ void Compiler::resolveEarlyStructsInScope(Ast::Scope& scope, Ast::Scope& resolve
                 structReference.set(id.resolvedScope, resolvedScope);
                 structReference.set(id.templateId, structRefAst[id.id]);
                 structReference.set(id.templateParams, structRefAst[id.parameters]);
-            }
-        } else if (&structRefAst.__type__() == &std.ast.TypeName) {
-            if (m_unknownStructs.hasKey(structId)) {
-                CellI& structReference = m_unknownStructs.getValue(structId);
             }
         }
     }
@@ -713,10 +727,9 @@ Ast::Struct& Compiler::resolveTypesInStruct(Ast::Struct& astStruct)
     } else if (isInstance && m_unknownInstances.hasKey(fullyQualifiedName)) {
         CellI& unknownInstance = m_unknownInstances.getValue(fullyQualifiedName);
         compiledStructPtr      = &unknownInstance[id.value];
-    } else if(m_unknownStructs.hasKey(fullyQualifiedName)) {
+    } else if (m_unknownStructs.hasKey(fullyQualifiedName)) {
         CellI& unknownStruct = m_unknownStructs.getValue(fullyQualifiedName);
         compiledStructPtr    = &unknownStruct[id.value];
-        m_unknownStructs.remove(fullyQualifiedName);
     } else {
         compiledStructPtr = new Object(w, std.Struct, fmt::format("{}", fullyQualifiedName.label()));
         compiledStructPtr->set(id.incomplete, w.true_);
@@ -831,7 +844,6 @@ Ast::Enum& Compiler::resolveTypesInEnum(Ast::Enum& astEnum)
     } else if (m_unknownStructs.hasKey(fullyQualifiedName)) {
         CellI& unknownStruct = m_unknownStructs.getValue(fullyQualifiedName);
         compiledStructPtr    = &unknownStruct[id.value];
-        m_unknownStructs.remove(fullyQualifiedName);
         m_structs.add(fullyQualifiedName, *compiledStructPtr);
     } else {
         compiledStructPtr = new Object(w, std.Struct, fmt::format("{}", fullyQualifiedName.label()));
@@ -1078,18 +1090,19 @@ Ast::Base& Compiler::resolveType(CellI& typeAst)
         return w.ast._((*m_currentStruct)[id.compiledStruct]);
     }
     if (&typeAst.__type__() == &std.ast.TypeName) {
-        auto& resolveAstStruct   = findEnumOrStructByAstStructName(*m_scope, typeAst);
-        auto& name               = resolveAstStruct[id.name];
-        auto& fullyQualifiedName = getFullyQualifiedName(resolveAstStruct);
+        auto* declaration = findEnumOrStructByAstStructName(*m_scope, typeAst);
+        if (!declaration) {
+            panic("Unknown type name!");
+        }
+        auto& name               = (*declaration)[id.name];
+        auto& fullyQualifiedName = getFullyQualifiedName(*declaration);
 
         if (compiledStructs().hasKey(fullyQualifiedName)) {
             return w.ast.const_(compiledStructs().getValue(fullyQualifiedName));
         }
 
         auto& resolveCompiledStruct = resolveStructName(name, fullyQualifiedName);
-        auto& reslvedTypeNode       = createResolvedType(resolveAstStruct, resolveCompiledStruct);
-
-        return reslvedTypeNode;
+        return createResolvedType(*declaration, resolveCompiledStruct);
     }
     if (&typeAst.__type__() == &std.ast.TypeAlias) {
         auto& resolveAstStruct = static_cast<Ast::Struct&>(*m_currentStruct).getTypeAlias(typeAst[id.name]);
@@ -1118,7 +1131,7 @@ CellI& Compiler::getOrCreateStructReference(CellI& structId, TrieMap& unresolved
     if (unresolvedContainer.hasKey(structId)) {
         return unresolvedContainer.getValue(structId)[id.value];
     } else {
-        auto& structReference  = *new Object(w, std.StructReference);
+        auto& structReference  = m_structReferences.emplace_back(w, std.StructReference);
         auto& unresolvedStruct = unknownCb(structReference);
         structReference.set(id.value, unresolvedStruct);
         structReference.set(id.id, structId);
@@ -1224,18 +1237,11 @@ Ast::Base& Compiler::resolveTemplatedType(CellI& ast)
     return createResolvedType(resolvedAstInstance, resolvedCompiledInstance);
 }
 
-Ast::Base& Compiler::findEnumOrStructByAstStructName(Ast::Scope& scope, CellI& astStructName)
+Ast::Base* Compiler::findEnumOrStructByAstStructName(Ast::Scope& scope, CellI& astStructName)
 {
-    auto& name = astStructName[id.name];
-    static List emptyList(w, std.Cell, "empty list");
-    CellI* scopeListPtr = astStructName.has(id.scopes) ? &astStructName[id.scopes] : &emptyList;
-    auto& scopes        = *scopeListPtr;
-
-    if (Ast::Base* astStructBase = findStructBaseByNameInScopes(scope, scopes, name)) {
-        return *astStructBase;
-    }
-
-    panic("Unknown type name!");
+    List emptyList(w, std.Cell);
+    auto& scopes = astStructName.has(id.scopes) ? astStructName[id.scopes] : emptyList;
+    return findStructBaseByNameInScopes(scope, scopes, astStructName[id.name]);
 }
 
 Ast::Base* Compiler::findStructBaseByNameInScopes(Ast::Scope& scope, CellI& scopeList, CellI& name)
@@ -1326,12 +1332,6 @@ Ast::Base* Compiler::findAstByNameInOneScope(Ast::Scope* currentScope, CellI& sc
 
 void Compiler::instantiateTemplateInstances()
 {
-    // Sanity check we still referencing an unknown struct
-    // Print all unknown references before bail out
-    for (CellI& unknownStruct : m_unknownStructs) {
-        WARN(compileStruct, "unknown struct: {}", unknownStruct[id.value][id.value].label());
-    }
-
     int instantiedNum      = 0;
     int unknownInstanceNum = 0;
     for (CellI& unknownInstanceSlot : m_unknownInstances) {
@@ -1382,9 +1382,21 @@ void Compiler::instantiateTemplateInstances()
         instantiedNum = unknownInstanceNum++ + 1;
     }
 
-    if (m_unknownStructs.size() > 0 || m_unknownInstances.size() != instantiedNum) {
+    // Keep forward references indexed until validation. Removing entries one
+    // by one would detach their list nodes and pairs before clear() can free them.
+    bool unresolved = false;
+    for (auto& reference : m_unknownStructs) {
+        auto& key  = reference[id.key];
+        auto& type = reference[id.value][id.value];
+        if (!m_structs.hasKey(key) || &m_structs.getValue(key) != &type) {
+            WARN(compileStruct, "unknown struct: {}", key.label());
+            unresolved = true;
+        }
+    }
+    if (unresolved || m_unknownInstances.size() != instantiedNum) {
         panic("Referencing an unknown type!");
     }
+    if (!m_unknownStructs.empty()) m_unknownStructs.clear();
 }
 
 Ast::Struct& Compiler::instantiateStructT(Ast::StructT& structT, Ast::Struct& compiledStruct, List& inputParams)
@@ -1515,17 +1527,14 @@ CellI& Compiler::instantiateTemplateParamType(CellI& param, CellI& selfType, Map
     }
     if (&param.__type__() == &std.ast.TemplatedType) {
         List& resolvedParameterList = *new List(w, std.ast.Parameter);
-        auto& ret                   = *new Ast::TemplatedType(w, param[id.id], resolvedParameterList);
-        auto& parametersList        = param[id.parameters];
-
-        for (CellI& slot : parametersList) {
+        for (CellI& slot : param[id.parameters]) {
             CellI& key              = slot[id.key];
             CellI& type             = slot[id.type];
             CellI& resolvedSlotType = instantiateTemplateParamType(type, selfType, inputParameters, associatedTypesPtr);
             resolvedParameterList.add(w.ast.parameterDeclaration(key, resolvedSlotType));
         }
 
-        return ret;
+        return Ast::TemplatedType::copyWithParameters(param, resolvedParameterList);
     }
     if (&param.__type__() == &std.ast.AssociatedType && associatedTypesPtr) {
         Map& associatedTypes = *associatedTypesPtr;
@@ -1555,11 +1564,7 @@ Ast::Base& Compiler::instantiateAst(CellI& ast, CellI& selfType, Map& inputParam
         }
         return *new Ast::Block(w, instantiedAsts);
     } else if (&ast.__type__() == &std.ast.TypeName) {
-        auto& ret = w.ast.typeName(ast[id.value]);
-        if (ast.has(id.scopes)) {
-            ret.set(id.scopes, ast[id.scopes]);
-        }
-        return ret;
+        return Ast::TypeName::copyOf(ast);
     } else if (&ast.__type__() == &std.ast.Self) {
         return w.ast.self();
     } else if (&ast.__type__() == &std.ast.Member) {
@@ -1665,7 +1670,7 @@ void Compiler::compileInstructionsInScope(Ast::Scope& scope, Ast::Scope& resolve
     m_scope         = &scope;
     m_resolvedScope = &resolvedScope;
 
-    if (scope.has(id.variables)) {
+    if (resolvedScope.has(id.variables)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Var>()) {
             Ast::Var& astVar = static_cast<Ast::Var&>(kvPair[id.value]);
             auto& varName    = getFullyQualifiedName(astVar);
@@ -1676,32 +1681,30 @@ void Compiler::compileInstructionsInScope(Ast::Scope& scope, Ast::Scope& resolve
             compiledVariables().add(varName, compiledVariable);
         }
     }
-    if (scope.has(id.structs)) {
+    if (resolvedScope.has(id.structs)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Struct>()) {
             Ast::Struct& astStruct = static_cast<Ast::Struct&>(kvPair[id.value]);
             compileInstructionsInStruct(astStruct);
         }
     }
-    if (scope.has(id.enums)) {
+    if (resolvedScope.has(id.enums)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Enum>()) {
             Ast::Enum& astEnum = static_cast<Ast::Enum&>(kvPair[id.value]);
             compileInstructionsInEnum(astEnum);
         }
     }
-    if (scope.has(id.functions)) {
+    if (resolvedScope.has(id.functions)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Function>()) {
             Ast::Function& astFunction = static_cast<Ast::Function&>(kvPair[id.value]);
             auto& compiledFunction     = compileInstructionsInFunction(astFunction);
             compiledFunctions().add(getFullyQualifiedName(astFunction), compiledFunction);
         }
     }
-    if (scope.has(id.scopes)) {
-        for (CellI& kvPair : scope.items<Ast::Scope>()) {
-            Ast::Scope& nextScope = static_cast<Ast::Scope&>(kvPair[id.value]);
-            if (nextScope.has(id.link)) {
-                continue;
-            }
-            auto& nextResolvedScope = resolvedScope.getItem<Ast::Scope>(nextScope[id.name]);
+    // Linked scopes were excluded when constructing the resolved tree.
+    if (resolvedScope.has(id.scopes)) {
+        for (CellI& kvPair : resolvedScope.items<Ast::Scope>()) {
+            auto& nextResolvedScope = static_cast<Ast::Scope&>(kvPair[id.value]);
+            auto& nextScope         = scope.getItem<Ast::Scope>(kvPair[id.key]);
 
             compileInstructionsInScope(nextScope, nextResolvedScope);
 
@@ -2383,41 +2386,36 @@ void Compiler::checkMethodCall(CellI& astType, CellI& astMethodId)
 
 void Compiler::compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolvedScope)
 {
-    if (scope.has(id.functions)) {
+    if (resolvedScope.has(id.functions)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Function>()) {
             Ast::Function& astFunction = static_cast<Ast::Function&>(kvPair[id.value]);
             compileDescriptionInFunction(astFunction);
         }
     }
-    if (scope.has(id.structs)) {
+    if (resolvedScope.has(id.structs)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Struct>()) {
             Ast::Struct& astStruct = static_cast<Ast::Struct&>(kvPair[id.value]);
             if (astStruct.has(id.methods)) {
-                Map& compiledMethods = *new Map(w, std.Cell, std.ast.Function);
                 for (CellI& astFunctionKV : astStruct.methods()) {
                     compileDescriptionInFunction(static_cast<Ast::Function&>(astFunctionKV[id.value]), &astStruct);
                 }
             }
         }
     }
-    if (scope.has(id.enums)) {
+    if (resolvedScope.has(id.enums)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Enum>()) {
             Ast::Enum& astEnum = static_cast<Ast::Enum&>(kvPair[id.value]);
             if (astEnum.has(id.methods)) {
-                Map& compiledMethods = *new Map(w, std.Cell, std.ast.Function);
                 for (CellI& astFunctionKV : astEnum.methods()) {
                     compileDescriptionInFunction(static_cast<Ast::Function&>(astFunctionKV[id.value]), &astEnum);
                 }
             }
         }
     }
-    if (scope.has(id.scopes)) {
-        for (CellI& kvPair : scope.items<Ast::Scope>()) {
-            Ast::Scope& nextScope = static_cast<Ast::Scope&>(kvPair[id.value]);
-            if (nextScope.has(id.link)) {
-                continue;
-            }
-            auto& nextResolvedScope = resolvedScope.getItem<Ast::Scope>(nextScope[id.name]);
+    if (resolvedScope.has(id.scopes)) {
+        for (CellI& kvPair : resolvedScope.items<Ast::Scope>()) {
+            auto& nextResolvedScope = static_cast<Ast::Scope&>(kvPair[id.value]);
+            auto& nextScope         = scope.getItem<Ast::Scope>(kvPair[id.key]);
 
             compileDescriptionInScope(nextScope, nextResolvedScope);
 
@@ -2441,13 +2439,19 @@ void Compiler::compileDescriptionInFunction(Ast::Function& astFunction, Ast::Str
     }
 }
 
-CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr, const LocalResolver* locals)
+CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr,
+                                                      const LocalResolver* locals, Library* promptLibrary)
 {
     auto resolve = [&](CellI& node) -> CellI& {
-        return resolveDescriptionTypesInFunctionCode(node, astFunctionPtr, astStructPtr, locals);
+        return resolveDescriptionTypesInFunctionCode(node, astFunctionPtr, astStructPtr, locals, promptLibrary);
     };
     auto resolveIn = [&](CellI& node, const LocalResolver& scope) -> CellI& {
-        return resolveDescriptionTypesInFunctionCode(node, astFunctionPtr, astStructPtr, &scope);
+        return resolveDescriptionTypesInFunctionCode(node, astFunctionPtr, astStructPtr, &scope, promptLibrary);
+    };
+    auto constant = [&](CellI& value) -> Ast::ConstVar& {
+        auto& ret = w.ast.const_(value);
+        ret.set(id.type, value.__type__());
+        return ret;
     };
 
     if (locals && &ast.__type__() == &std.ast.Block) {
@@ -2482,7 +2486,18 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
     } else if (&ast.__type__() == &std.ast.PrimitiveToolName) {
         return ast;
     } else if (&ast.__type__() == &std.ast.TypeName) {
-        return resolveType(ast);
+        if (!promptLibrary) return resolveType(ast);
+
+        // A prompt can refer only to types already published by its library.
+        auto* declaration = findEnumOrStructByAstStructName(promptLibrary->scope(), ast);
+        if (!declaration) {
+            throw std::invalid_argument("Unknown prompt type: " + ast[id.name].label());
+        }
+        auto& key = getFullyQualifiedName(*declaration);
+        if (!promptLibrary->structs().hasKey(key)) {
+            throw std::invalid_argument("Uncompiled prompt type: " + key.label());
+        }
+        return constant(promptLibrary->getStruct(key));
     } else if (&ast.__type__() == &std.ast.Self) {
         if (!astStructPtr) {
             panic("Referencing the self pointer, but this function doesn't associated with a struct/enum!");
@@ -2531,9 +2546,7 @@ CellI& Compiler::resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function
     } else if (&ast.__type__() == &std.ast.Var) {
         return copyVariable(ast);
     } else if (&ast.__type__() == &std.ast.ConstVar) {
-        auto& ret = w.ast.const_(ast[id.value]);
-        ret.set(id.type, ast[id.value].__type__());
-        return ret;
+        return constant(ast[id.value]);
     } else if (&ast.__type__() == &std.ast.UnknownVar) {
         auto& ret = w.ast.unknown_(ast[id.value]);
         ret.set(id.type, ast[id.value].__type__());

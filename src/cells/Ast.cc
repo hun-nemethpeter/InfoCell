@@ -125,6 +125,14 @@ Ast::TypeName::TypeName(World& w, CellI& name) :
     set(w.id.name, name);
 }
 
+Ast::TypeName& Ast::TypeName::copyOf(CellI& source)
+{
+    auto& w    = source.w;
+    auto& copy = New(w, source[w.id.name]);
+    copy.copyMemberFrom(source, w.id.scopes);
+    return copy;
+}
+
 Ast::Self::Self(World& w) :
     BaseT<Self>(w, w.std.ast.Self, "ast.Self")
 {
@@ -1050,6 +1058,14 @@ Ast::TemplatedType::TemplatedType(World& w, CellI& id, CellI& typeList) :
 {
     set(w.id.id, id);
     set(w.id.parameters, typeList);
+}
+
+Ast::TemplatedType& Ast::TemplatedType::copyWithParameters(CellI& source, List& parameters)
+{
+    auto& w    = source.w;
+    auto& copy = New(w, source[w.id.id], parameters);
+    copy.copyMemberFrom(source, w.id.scopes);
+    return copy;
 }
 
 void Ast::TemplatedType::addParam(const std::string& key, CellI& type)

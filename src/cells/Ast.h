@@ -224,6 +224,7 @@ public:
     {
     public:
         TypeName(World& w, CellI& name);
+        static TypeName& copyOf(CellI& source);
     };
 
     class TemplatedType : public BaseT<TemplatedType>
@@ -231,6 +232,7 @@ public:
     public:
         TemplatedType(const TemplatedType&) = delete;
         TemplatedType(World& w, CellI& id, CellI& typeList);
+        static TemplatedType& copyWithParameters(CellI& source, List& parameters);
 
         void addParam(const std::string& key, CellI& type);
         void addParam(const std::string& key, const std::string& type);

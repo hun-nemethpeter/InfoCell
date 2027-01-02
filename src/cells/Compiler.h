@@ -4,6 +4,8 @@
 #include "World.h"
 #include "ToolFinder.h"
 
+#include <list>
+
 namespace infocell {
 namespace cells {
 
@@ -15,10 +17,12 @@ class Compiler
 
 public:
     Compiler(World& w);
+    ~Compiler();
 
     void compile(Library& library);
     Object& compileAsDescription(Ast::Base& description, Ast::Function& astFunction);
     Object& compileAsPrompt(Ast::Base& prompt);
+    Object& compileAsPrompt(Ast::Base& prompt, Library& library);
 
     CellI& reigisterStructBeforeCompilation(CellI& id);
     void registerBuiltInStruct(const std::string& fullName, CellI& compiledStruct, Ast::Scope* parentScope = nullptr);
@@ -54,7 +58,7 @@ protected:
     CellI& resolveTemplateInstanceId(CellI& name, CellI& fullyQualifiedName, CellI& idScope, CellI& ast, CellI& templateParams);
     Ast::Base& resolveTemplatedType(CellI& ast);
 
-    Ast::Base& findEnumOrStructByAstStructName(Ast::Scope& scope, CellI& astStructName);
+    Ast::Base* findEnumOrStructByAstStructName(Ast::Scope& scope, CellI& astStructName);
     Ast::Base* findStructBaseByNameInScopes(Ast::Scope& scope, CellI& scopeList, CellI& name);
     Ast::StructT& findTemplateByNameInScopes(Ast::Scope& scope, CellI& scopeList, CellI& name);
     Ast::Base* findAstByNameInAllScope(Ast::Scope& scope, CellI& scopeList, std::function<bool(Ast::Scope& )> hasCb, std::function<Ast::Base*(Ast::Scope&)> getCb);
@@ -77,7 +81,8 @@ protected:
 
     void compileDescriptionInScope(Ast::Scope& scope, Ast::Scope& resolvedScope);
     void compileDescriptionInFunction(Ast::Function& function, Ast::StructBase* astStructPtr = nullptr);
-    CellI& resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr = nullptr, const LocalResolver* locals = nullptr);
+    CellI& resolveDescriptionTypesInFunctionCode(CellI& ast, Ast::Function* astFunctionPtr, Ast::StructBase* astStructPtr = nullptr,
+                                                const LocalResolver* locals = nullptr, Library* promptLibrary = nullptr);
     CellI& compileDescriptionInFunctionAst(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr = nullptr);
     CellI& compilePromptInFunctionAst(CellI& ast);
 
@@ -91,12 +96,14 @@ protected:
     Ast::Scope* m_scope         = nullptr;
     Ast::Scope* m_resolvedScope = nullptr;
 
+    // The maps borrow the compiled types. Only the bookkeeping cells are local.
+    std::list<Ast::KVPair> m_earlyEntries;
+    std::list<Object> m_structReferences;
     TrieMap m_earlyStructs;
     TrieMap m_earlyEnumValues;
-
-    TrieMap& m_structs;
-    TrieMap& m_unknownStructs;
-    TrieMap& m_unknownInstances;
+    TrieMap m_structs;
+    TrieMap m_unknownStructs;
+    TrieMap m_unknownInstances;
 
     Library* m_libraryPtr           = nullptr;
     ToolFinder* m_toolFinderPtr     = nullptr;
