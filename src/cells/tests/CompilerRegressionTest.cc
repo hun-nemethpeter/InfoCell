@@ -245,11 +245,93 @@ TEST_F(CompilerRegressionTest, ExistingVariableDoesNotHideNewFunction)
     compiler.compile(library);
     auto& variable = library.getVariable("sample::v");
 
-    scope.add<Ast::Function>("added").instructions(ast.return_());
+    scope.add<Ast::Function>("added")
+        .returnType(ast._(std.Number))
+        .instructions(ast.return_(ast._(_2_)));
     compiler.compile(library);
 
     EXPECT_EQ(&library.getVariable("sample::v"), &variable);
-    EXPECT_TRUE(library.functions().hasKey(w.name("sample::added")));
+    ASSERT_TRUE(library.functions().hasKey(w.name("sample::added")));
+    auto& added = library.getFunction("sample::added");
+    added.createSelfStack();
+    added();
+    auto* result = added.has(id.value) ? &added[id.value] : nullptr;
+    Object::clearStack(added);
+    EXPECT_EQ(result, &_2_);
+}
+
+TEST_F(CompilerRegressionTest, ExistingVariablesKeepTheirValuesAndAllowNewVariables)
+{
+    scope.add<Ast::Var>("a");
+    scope.add<Ast::Var>("b");
+    compiler.compile(library);
+    auto& a = library.getVariable("sample::a");
+    auto& b = library.getVariable("sample::b");
+    a.set(id.value, _1_);
+    b.set(id.value, _2_);
+
+    scope.add<Ast::Var>("c");
+    compiler.compile(library);
+    compiler.compile(library);
+
+    EXPECT_EQ(library.variables().size(), 3);
+    EXPECT_EQ(&library.getVariable("sample::a"), &a);
+    EXPECT_EQ(&library.getVariable("sample::b"), &b);
+    EXPECT_EQ(&a[id.value], &_1_);
+    EXPECT_EQ(&b[id.value], &_2_);
+    ASSERT_TRUE(library.variables().hasKey(w.name("sample::c")));
+    EXPECT_EQ(&library.getVariable("sample::c").__type__(), &std.op.Var);
+}
+
+TEST_F(CompilerRegressionTest, ExistingVariableAllowsNewTypesAndChildScopes)
+{
+    scope.add<Ast::Var>("v");
+    compiler.compile(library);
+    auto& outer = library.getVariable("sample::v");
+
+    scope.add<Ast::Struct>("Record").addMember(ast.member("item", ast._(std.Number)));
+    scope.add<Ast::Enum>("Kind").values(ast.enumValue("first"));
+    auto& child = scope.add<Ast::Scope>("child");
+    child.add<Ast::Var>("v");
+    child.add<Ast::Function>("read").instructions(ast.return_());
+    compiler.compile(library);
+
+    ASSERT_TRUE(library.structs().hasKey(w.name("sample::Record")));
+    EXPECT_FALSE(library.getStruct("sample::Record").has(id.incomplete));
+    ASSERT_TRUE(library.structs().hasKey(w.name("sample::Kind")));
+    EXPECT_EQ(&library.getVariable("sample::Kind::first").__type__(), &library.getStruct("sample::Kind"));
+    EXPECT_EQ(&library.getVariable("sample::v"), &outer);
+    EXPECT_NE(&library.getVariable("sample::child::v"), &outer);
+    EXPECT_TRUE(library.getFunction("sample::child::read").has(id.op));
+}
+
+TEST_F(CompilerRegressionTest, ExistingVariableAllowsNewFunctionsWithoutDuplicatingOldOnes)
+{
+    scope.add<Ast::Var>("v");
+    scope.add<Ast::Function>("first")
+        .parameters(ast.parameterDeclaration("n", ast._(std.Number)))
+        .descriptionBegin()
+            .consequences(ast.equal(ast.parameter(w.name("n")), ast._(_1_)))
+        .descriptionEnd()
+        .instructions(ast.return_());
+    compiler.compile(library);
+    auto& first       = library.getFunction("sample::first");
+    auto& code        = first[id.op];
+    auto& description = first[id.description];
+
+    scope.add<Ast::Function>("second").instructions(ast.return_());
+    Compiler next(w);
+    next.compile(library);
+
+    EXPECT_EQ(library.functions().size(), 2);
+    EXPECT_EQ(&library.getFunction("sample::first"), &first);
+    EXPECT_EQ(&first[id.op], &code);
+    EXPECT_EQ(&first[id.description], &description);
+    EXPECT_TRUE(library.functions().hasKey(w.name("sample::second")));
+    auto& resolved = static_cast<Ast::Scope&>(scope[id.resolvedScope]);
+    auto& original = resolved.getItem<Ast::Function>("first");
+    ASSERT_TRUE(original.has(id.compiledType));
+    EXPECT_EQ(&original[id.compiledType], &first);
 }
 
 TEST_F(CompilerRegressionTest, RejectsUnknownMethodOnTypedParameter)

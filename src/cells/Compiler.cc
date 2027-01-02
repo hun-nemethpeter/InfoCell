@@ -1730,7 +1730,7 @@ void Compiler::compileInstructionsInScope(Ast::Scope& scope, Ast::Scope& resolve
             Ast::Var& astVar = static_cast<Ast::Var&>(kvPair[id.value]);
             auto& varName    = getFullyQualifiedName(astVar);
             if (compiledVariables().hasKey(varName)) {
-                return;
+                continue;
             }
             auto& compiledVariable = *new Object(w, std.op.Var, fmt::format("var {}", astVar.label()));
             compiledVariables().add(varName, compiledVariable);
@@ -1751,8 +1751,13 @@ void Compiler::compileInstructionsInScope(Ast::Scope& scope, Ast::Scope& resolve
     if (resolvedScope.has(id.functions)) {
         for (CellI& kvPair : resolvedScope.items<Ast::Function>()) {
             Ast::Function& astFunction = static_cast<Ast::Function&>(kvPair[id.value]);
-            auto& compiledFunction     = compileInstructionsInFunction(astFunction);
-            compiledFunctions().add(getFullyQualifiedName(astFunction), compiledFunction);
+            auto& name                 = getFullyQualifiedName(astFunction);
+            // Each pass has a fresh resolved AST, even for an existing function.
+            if (compiledFunctions().hasKey(name)) {
+                astFunction.set(id.compiledType, compiledFunctions().getValue(name));
+                continue;
+            }
+            compiledFunctions().add(name, compileInstructionsInFunction(astFunction));
         }
     }
     // Linked scopes were excluded when constructing the resolved tree.
@@ -2482,7 +2487,7 @@ void Compiler::compileDescriptionInFunction(Ast::Function& astFunction, Ast::Str
     }
     Object& compiledFunction = static_cast<Object&>(astFunction[id.compiledType]);
 
-    if (astFunction.has(id.description)) {
+    if (astFunction.has(id.description) && compiledFunction.missing(id.description)) {
         CellI& description = compileDescriptionInFunctionAst(astFunction.description(), astFunction, astStructPtr);
         compiledFunction.set(id.description, description);
         m_toolFinderPtr->add(compiledFunction);
