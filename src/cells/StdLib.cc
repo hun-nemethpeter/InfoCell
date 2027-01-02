@@ -669,6 +669,7 @@ Std::Ast::Ast(World& w) :
     TypeName(w, w.std.Struct, "ast::TypeName"),
     UnknownVar(w, w.std.Struct, "ast::UnknownVar"),
     Var(w, w.std.Struct, "ast::Var"),
+    VarDecl(w, w.std.Struct, "ast::VarDecl"),
     While(w, w.std.Struct, "ast::While")
 {
 }
@@ -688,6 +689,8 @@ Std::Std(World& w) :
     Library(w, w.std.Struct, "Library"),
     List(w, w.std.Struct, "List"),
     ListNode(w, w.std.Struct, "ListNode"),
+    LocalScope(w, w.std.Struct, "LocalScope"),
+    LocalSymbol(w, w.std.Struct, "LocalSymbol"),
     Map(w, w.std.Struct, "Map"),
     Map_Struct_Struct(w, w.std.Struct, "Map<Struct, Struct>"),
     Number(w, w.std.Struct, "Number"),
@@ -1166,7 +1169,8 @@ void StdLibAst::createAst()
 
     astScope.add<Struct>("Block")
         .members(
-            member("asts", "std::Cell"));
+            member("asts", "std::Cell"),
+            member("localScope", "std::LocalScope"));
 
     astScope.add<Struct>("Break");
 
@@ -1216,6 +1220,8 @@ void StdLibAst::createAst()
 
     astScope.add<Struct>("For")
         .members(
+            member("localScope", "std::LocalScope"),
+            member("iterator", "Var"),
             member("variable", "std::Cell", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
             member("container", "Base", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.input),
             member("values", "List", id.relation, std.op.Member.Relation.external, id.role, std.op.Member.Role.state),
@@ -1223,6 +1229,7 @@ void StdLibAst::createAst()
 
     astScope.add<Struct>("Function")
         .members(
+            member("localScope", "std::LocalScope"),
             member("name", "std::Cell"),
             member("fullyQualifiedName", "std::Cell"),
             member("compiledType", "std::Cell"),
@@ -1414,10 +1421,16 @@ void StdLibAst::createAst()
 
     astScope.add<Struct>("Var")
         .members(
+            member("symbol", "std::LocalSymbol"),
             member("name", "std::Cell"),
             member("type", "std::Struct"),
             member("fullyQualifiedName", "std::Cell"),
             member("scope", "Scope"));
+
+    astScope.add<Struct>("VarDecl")
+        .members(
+            member("variable", "Var"),
+            member("value", "Base"));
 
     astScope.add<Struct>("While")
         .members(
@@ -2794,6 +2807,19 @@ StdLibAst::StdLibAst(World& w, Ast::Scope& scope) :
     createListNode();
     createMap();
 
+    stdScope.add<Struct>("LocalScope")
+        .members(
+            member("parent", "LocalScope"),
+            member("owner", "ast::Base"),
+            member("symbols", MapOf(std.String, std.LocalSymbol)));
+
+    stdScope.add<Struct>("LocalSymbol")
+        .members(
+            member("name", "Cell"),
+            member("type", "Struct"),
+            member("scope", "LocalScope"),
+            member("declaration", "ast::Base"));
+
     auto& Number = stdScope.add<Struct>("Number");
     Number
         .members(
@@ -3128,6 +3154,7 @@ StdLib::StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler) :
     compiler.registerBuiltInStruct("std::ast::TypeName", std.ast.TypeName);
     compiler.registerBuiltInStruct("std::ast::UnknownVar", std.ast.UnknownVar);
     compiler.registerBuiltInStruct("std::ast::Var", std.ast.Var);
+    compiler.registerBuiltInStruct("std::ast::VarDecl", std.ast.VarDecl);
     compiler.registerBuiltInStruct("std::ast::While", std.ast.While);
 
     // enums
@@ -3167,6 +3194,8 @@ StdLib::StdLib(World& w, Ast::Scope& parentScope, Compiler& compiler) :
     compiler.registerBuiltInStruct("std::Library", std.Library);
     compiler.registerBuiltInStruct("std::List", std.List);
     compiler.registerBuiltInStruct("std::ListNode", std.ListNode);
+    compiler.registerBuiltInStruct("std::LocalScope", std.LocalScope);
+    compiler.registerBuiltInStruct("std::LocalSymbol", std.LocalSymbol);
     compiler.registerBuiltInStruct("std::Map", std.Map);
     compiler.registerBuiltInStruct("std::Number", std.Number);
     compiler.registerBuiltInStruct("std::Stack", std.Stack);

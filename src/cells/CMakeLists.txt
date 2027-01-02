@@ -13,6 +13,8 @@ add_library(cells-lib STATIC
     IDs.h
     Library.cc
     Library.h
+    LocalResolver.cc
+    LocalResolver.h
     NodeBase.cc
     NodeBase.h
     Op.cc

@@ -7,6 +7,8 @@
 namespace infocell {
 namespace cells {
 
+class LocalResolver;
+
 class Compiler
 {
     Compiler(const Compiler&) = delete;
@@ -35,7 +37,7 @@ protected:
 
     Ast::Scope& resolveTypesInScope(Ast::Scope& scope);
     Ast::Function& resolveTypesInFunction(Ast::Function& function, Ast::StructBase* astStructPtr = nullptr);
-    Ast::Base& resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr = nullptr);
+    Ast::Base& resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr, const LocalResolver* locals = nullptr);
     Ast::Struct& resolveTypesInStruct(Ast::Struct& astStruct);
     Ast::Enum& resolveTypesInEnum(Ast::Enum& enum_);
     CellI& resolveTypeInEnumValue(CellI& ast);

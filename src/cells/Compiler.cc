@@ -1,10 +1,12 @@
 ﻿#include "Compiler.h"
+#include "LocalResolver.h"
 
 #include "util/Panic.h"
 #define SPDLOG_ACTIVE_LEVEL SPDLOG_LEVEL_TRACE
 #include "util/Log.h"
 
 #include <sstream>
+#include <stdexcept>
 
 struct Line {
     int left;
@@ -435,13 +437,11 @@ Ast::Function& Compiler::resolveTypesInFunction(Ast::Function& function, Ast::St
     return ret;
 }
 
-// Prompt headers can stand alone. Defaults are data cells, not expressions to compile.
 template <typename Transform>
-static Ast::For& transformFor(CellI& source, Transform transform)
+static void transformForDefaults(CellI& source, Ast::For& loop, Transform transform)
 {
-    auto& w    = source.w;
-    auto& id   = w.id;
-    auto& loop = w.ast.for_(transform(source[id.variable])).in(transform(source[id.container]));
+    auto& w  = source.w;
+    auto& id = w.id;
     if (source.has(id.values)) {
         auto& values = *new List(w, w.std.op.ConstVar);
         for (auto& value : source[id.values]) {
@@ -449,24 +449,60 @@ static Ast::For& transformFor(CellI& source, Transform transform)
         }
         loop.set(id.values, values);
     }
+}
+
+// Prompt headers can stand alone. Defaults are data cells, not expressions to compile.
+template <typename Transform>
+static Ast::For& transformFor(CellI& source, Transform transform)
+{
+    auto& w    = source.w;
+    auto& id   = w.id;
+    auto& loop = w.ast.for_(transform(source[id.variable])).in(transform(source[id.container]));
+    transformForDefaults(source, loop, transform);
     if (source.has(id.statement)) {
         loop(transform(source[id.statement]));
     }
     return loop;
 }
 
-Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr)
+// A source variable can be shared by multiple AST paths, including different
+// scopes. Bind a fresh occurrence on the resolved tree, never the source cell.
+static Ast::Var& copyVariable(CellI& source)
 {
-    auto resolve = [this, &astFunction, &astStructPtr](CellI& ast) -> Ast::Base& { return resolveTypesInFunctionCode(ast, astFunction, astStructPtr); };
+    auto& w    = source.w;
+    auto& copy = w.ast.var_(source[w.id.name]);
+    copy.copyMemberFrom(source, w.id.type);
+    return copy;
+}
+
+Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFunction, Ast::StructBase* astStructPtr, const LocalResolver* locals)
+{
+    auto resolveIn = [&](CellI& node, const LocalResolver& scope) -> Ast::Base& {
+        return resolveTypesInFunctionCode(node, astFunction, astStructPtr, &scope);
+    };
 
     if (&ast.__type__() == &std.ast.Block) {
-        // do nothing just traverse and copy the AST nodes
-        auto& instantiedAsts = *new List(w, std.ast.Base);
-        for (CellI& ast : ast[id.asts]) {
-            instantiedAsts.add(resolve(ast));
+        auto& statements = *new List(w, std.ast.Base);
+        auto& block      = *new Ast::Block(w, statements);
+        LocalResolver scope(block, locals);
+        if (!locals) astFunction.set(id.localScope, block[id.localScope]);
+        for (auto& statement : ast[id.asts]) {
+            statements.add(resolveIn(statement, scope));
         }
-        return *new Ast::Block(w, instantiedAsts);
-    } else if (&ast.__type__() == &std.ast.TypeName) {
+        return block;
+    }
+    if (!locals) {
+        // Primitive functions can have a single instruction without a block.
+        return resolveIn(ast, LocalResolver(astFunction));
+    }
+    auto resolve = [&](CellI& node) -> Ast::Base& { return resolveIn(node, *locals); };
+    auto resolveBody = [&](CellI& node, const LocalResolver& parent) -> Ast::Base& {
+        // A declaration used as a single branch must not leak into its sibling.
+        if (&node.__type__() == &std.ast.VarDecl) return resolveIn(w.ast.block(node), parent);
+        return resolveIn(node, parent);
+    };
+
+    if (&ast.__type__() == &std.ast.TypeName) {
         return resolveType(ast);
     } else if (&ast.__type__() == &std.ast.Self) {
         if (!astStructPtr) {
@@ -504,7 +540,16 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
         ret.set(id.type, ast[id.value].__type__());
         return ret;
     } else if (&ast.__type__() == &std.ast.Var) {
-        return w.ast.var_(ast[id.name]);
+        auto& variable = copyVariable(ast);
+        locals->resolve(variable);
+        return variable;
+    } else if (&ast.__type__() == &std.ast.VarDecl) {
+        auto& variable    = copyVariable(ast[id.variable]);
+        auto& declaration = w.ast.let_(variable);
+        // A shadowing initializer can read the previously visible variable.
+        if (ast.has(id.value)) declaration.set(id.value, resolve(ast[id.value]));
+        locals->declare(variable, declaration);
+        return declaration;
     } else if (&ast.__type__() == &std.ast.Continue) {
         return w.ast.continue_();
     } else if (&ast.__type__() == &std.ast.Break) {
@@ -515,27 +560,36 @@ Ast::Base& Compiler::resolveTypesInFunctionCode(CellI& ast, Ast::Function& astFu
         }
         return w.ast.return_();
     } else if (&ast.__type__() == &std.ast.If) {
-        if (ast.has(id.else_)) {
-            return w.ast.if_(resolve(ast[id.condition]))
-                .then_(resolve(ast[id.then]))
-                .else_(resolve(ast[id.else_]));
-        } else {
-            return w.ast.if_(resolve(ast[id.condition])).then_(resolve(ast[id.then]));
-        }
+        auto& branch = w.ast.if_(resolve(ast[id.condition])).then_(resolveBody(ast[id.then], *locals));
+        if (ast.has(id.else_)) branch.else_(resolveBody(ast[id.else_], *locals));
+        return branch;
     } else if (&ast.__type__() == &std.ast.Match) {
-        auto& ret = w.ast.match_(static_cast<Ast::Base&>(ast[id.enum_]));
+        auto& ret = w.ast.match_(resolve(ast[id.enum_]));
         for (CellI& kvPair : ast[id.cases]) {
             auto& key = kvPair[id.key];
-            auto& op  = resolve(kvPair[id.value]);
+            auto& op  = resolveBody(kvPair[id.value], *locals);
             ret.case_(key, op);
         }
         return ret;
     } else if (&ast.__type__() == &std.ast.Do) {
-        return w.ast.do_(resolve(ast[id.statement])).while_(resolve(ast[id.condition]));
+        return w.ast.do_(resolveBody(ast[id.statement], *locals)).while_(resolve(ast[id.condition]));
     } else if (&ast.__type__() == &std.ast.While) {
-        return w.ast.while_(resolve(ast[id.condition])).do_(resolve(ast[id.statement]));
+        return w.ast.while_(resolve(ast[id.condition])).do_(resolveBody(ast[id.statement], *locals));
     } else if (&ast.__type__() == &std.ast.For) {
-        return transformFor(ast, resolve);
+        if (&ast[id.variable].__type__() != &std.ast.Var || ast.missing(id.statement)) {
+            throw std::invalid_argument("An executable for loop requires a variable and a body");
+        }
+        auto& variable = copyVariable(ast[id.variable]);
+        auto& loop     = w.ast.for_(variable).in(resolve(ast[id.container]));
+        transformForDefaults(ast, loop, resolve);
+
+        LocalResolver loopScope(loop, locals);
+        loopScope.declare(variable, loop);
+        auto& iterator = w.ast.var_(id.iterator);
+        loopScope.bindTemporary(iterator, loop);
+        loop.set(id.iterator, iterator);
+        loop(resolveBody(ast[id.statement], loopScope));
+        return loop;
     } else if (&ast.__type__() == &std.ast.New) {
         CellI& objectType                = ast[id.objectType];
         Ast::Base* resolvedObjectTypePtr = nullptr;
@@ -1462,7 +1516,11 @@ Ast::Base& Compiler::instantiateAst(CellI& ast, CellI& selfType, Map& inputParam
     } else if (&ast.__type__() == &std.ast.ConstVar) {
         return w.ast.const_(ast[id.value]);
     } else if (&ast.__type__() == &std.ast.Var) {
-        return w.ast.var_(ast[id.name]);
+        return copyVariable(ast);
+    } else if (&ast.__type__() == &std.ast.VarDecl) {
+        auto& declaration = w.ast.let_(copyVariable(ast[id.variable]));
+        if (ast.has(id.value)) declaration.set(id.value, instantiate(ast[id.value]));
+        return declaration;
     } else if (&ast.__type__() == &std.ast.UnknownVar) {
         return w.ast.unknown_(ast[id.value]);
     } else if (&ast.__type__() == &std.ast.Continue) {
@@ -1966,20 +2024,30 @@ CellI& Compiler::compileInstructionsInFunctionAst(Ast::Function& astFunction, Ce
         constVar.set(id.value, ast[id.value]);
         return constVar;
     } else if (&ast.__type__() == &std.ast.Var) {
-        Index* localVarsIndexPtr = nullptr;
+        auto& symbol = ast[id.symbol];
         if (function.missing(id.localVars)) {
-            localVarsIndexPtr = new Index(w, fmt::format("LocalVarsIndex of {}", function.label()));
-            function.set(id.localVars, *localVarsIndexPtr);
-        } else {
-            localVarsIndexPtr = &static_cast<Index&>(function[id.localVars]);
+            function.set(id.localVars, *new Index(w, fmt::format("LocalVarsIndex of {}", function.label())));
+        }
+        auto& localVars = static_cast<Index&>(function[id.localVars]);
+        if (!localVars.has(symbol)) {
+            // Index derives the slot type from the stored cell. A prototype
+            // keeps both the schema and each frame's slot typed as op::Var.
+            auto& prototype = *new Object(w, std.op.Var, symbol.label());
+            prototype.set(id.type, symbol.has(id.type) ? symbol[id.type] : std.Cell);
+            prototype.set(id.ast, ast);
+            localVars.insert(symbol, prototype);
         }
 
-        Index& localVarsIndex = *localVarsIndexPtr;
-        if (!localVarsIndex.has(ast[id.name])) {
-            localVarsIndex.insert(ast[id.name], std.op.Var);
-        }
-
-        CellI& retOp = compile(w.ast.get(_(function), _(id.stack)) / _(id.value) / _(id.localVars) / _(ast[id.name]));
+        CellI& retOp = compile(w.ast.get(_(function), _(id.stack)) / _(id.value) / _(id.localVars) / _(symbol));
+        retOp.set(id.ast, ast);
+        return retOp;
+    } else if (&ast.__type__() == &std.ast.VarDecl) {
+        auto& variable = static_cast<Ast::Var&>(ast[id.variable]);
+        // A declaration is executed on each entry, even when the frame is reused.
+        auto& action = ast.has(id.value)
+            ? w.ast.set(variable, _(id.value), static_cast<Ast::Base&>(ast[id.value]))
+            : w.ast.erase(variable, _(id.value));
+        auto& retOp = compile(action);
         retOp.set(id.ast, ast);
         return retOp;
     } else if (&ast.__type__() == &std.ast.Continue) {
@@ -2050,25 +2118,26 @@ CellI& Compiler::compileInstructionsInFunctionAst(Ast::Function& astFunction, Ce
         return retOp;
     } else if (&ast.__type__() == &std.ast.For) {
         auto& valueVar  = static_cast<Ast::Var&>(ast[id.variable]);
+        auto& iterator  = static_cast<Ast::Var&>(ast[id.iterator]);
         auto& statement = static_cast<Ast::Base&>(ast[id.statement]);
 
         Ast::Block& forLoopBlock =
             w.ast.block(
-                valueVar = w.ast.call(*w.ast.var_("iterator"), "getCurrentNodeValue"));
+                valueVar = w.ast.call(*iterator, "getCurrentNodeValue"));
 
         Ast::Base& forLoopBlockEnd =
-            w.ast.if_(w.ast.same(w.ast.call(*w.ast.var_("iterator"), "hasNextNode"), _(w.true_)))
-                            .then_(w.ast.call(*w.ast.var_("iterator"), "goToNextNode"))
+            w.ast.if_(w.ast.same(w.ast.call(*iterator, "hasNextNode"), _(w.true_)))
+                            .then_(w.ast.call(*iterator, "goToNextNode"))
                             .else_(w.ast.break_());
 
         forLoopBlock.mergeFrom(statement);
         forLoopBlock.mergeFrom(forLoopBlockEnd);
 
         Ast::Block& retAst = w.ast.block(
-            w.ast.var_("iterator") = w.ast.call(ast[id.container], "iterator"),
-            w.ast.if_(w.ast.same(w.ast.call(*w.ast.var_("iterator"), "isContainerEmpty"), _(w.false_)))
+            iterator = w.ast.call(ast[id.container], "iterator"),
+            w.ast.if_(w.ast.same(w.ast.call(*iterator, "isContainerEmpty"), _(w.false_)))
                 .then_(w.ast.block(
-                    w.ast.call(*w.ast.var_("iterator"), "goToFirstNode"),
+                    w.ast.call(*iterator, "goToFirstNode"),
                     w.ast.do_(forLoopBlock)
                         .while_(_(w.true_))))
         );

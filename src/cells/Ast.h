@@ -293,6 +293,12 @@ public:
         Call& operator()(const std::string& method);
     };
 
+    class VarDecl : public BaseT<VarDecl>
+    {
+    public:
+        VarDecl(World& w, Var& variable);
+    };
+
     class While : public BaseT<While>
     {
     public:
@@ -702,6 +708,10 @@ public:
     KVPair& kvPair(const std::string& keyStr, CellI& value);
     KVPair& kvPair(CellI& key, const std::string& valueStr);
     KVPair& kvPair(const std::string& keyStr, const std::string& valueStr);
+    VarDecl& let_(Var& variable);
+    VarDecl& let_(Var& variable, Base& value);
+    VarDecl& let_(const std::string& name, Base& value);
+    VarDecl& let_(const std::string& name);
     Call& lessThan(Base& lhs, Base& rhs);
     Call& lessThanOrEqual(Base& lhs, Base& rhs);
     Match& match_(Base& enum_);

@@ -62,6 +62,7 @@ public:
     String& currentParam;
     String& currentStruct;
     String& data;
+    String& declaration;
     String& description;
     String& destructor;
     String& effect;
@@ -86,6 +87,7 @@ public:
     String& instances;
     String& instructions;
     String& isConstructor;
+    String& iterator;
     String& key;
     String& keyType;
     String& knowledge;
@@ -95,6 +97,7 @@ public:
     String& link;
     String& list;
     String& listType;
+    String& localScope;
     String& localVars;
     String& member;
     String& memberIds;
@@ -114,6 +117,7 @@ public:
     String& originalKey;
     String& other;
     String& output;
+    String& owner;
     String& parameter;
     String& parameters;
     String& parametersType;
@@ -153,6 +157,8 @@ public:
     String& status;
     String& structs;
     String& structType;
+    String& symbol;
+    String& symbols;
     String& tag;
     String& target;
     String& templateId;

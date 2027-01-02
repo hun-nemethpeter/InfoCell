@@ -22,4 +22,23 @@ The value of `factorial(0)` is 1. Each returning call multiplies the result by i
 
 Use **17 tests** to compare the expected and actual results of the compiled C++ test function.
 
+## Reusing a local name in one call
+
+This C++ example uses `AstHelper` to build a function body. The function returns **1**. The inner block changes the second `a` from 2 to 3. Each loop iteration assigns the current item to a third `a`.
+
+```cpp
+fn.instructions(
+    let_("a", _(_1_)),
+    block(
+        let_("a", _(_2_)),
+        var_("a") = _(_3_)),
+    for_("a").in(_(items))(block(
+        var_("last") = *var_("a"))),
+    return_(*var_("a")));
+```
+
+Use `let_` to declare a variable in the current block. Its initializer can still refer to the outer variable. Declaring the same name twice in one block is an error. Without an initializer, `let_("a")` clears the previous value on each entry. A `var_` reference uses the nearest visible variable. For compatibility with existing programs, an unknown name creates a function local, as with `last` above.
+
+In the resolved AST, follow a block's `localScope` edge to a `std::LocalScope` cell. Its `symbols` map holds a `std::LocalSymbol` cell for each name and its `parent` edge leads to the enclosing scope. Each `ast::Var.symbol` points directly to its symbol. That same cell keys both `Function.localVars` and `StackFrame.localVars`. Recursive calls share the symbol and keep a separate `op::Var` value cell in each frame.
+
 [Back to Get](./index.md)

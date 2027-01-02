@@ -681,6 +681,7 @@ public:
         Object TypeName;
         Object UnknownVar;
         Object Var;
+        Object VarDecl;
         Object While;
     };
 
@@ -794,6 +795,8 @@ public:
     Object Library;
     Object List;
     Object ListNode;
+    Object LocalScope;
+    Object LocalSymbol;
     Object Map;
     Object Map_Struct_Struct;
     SNumber Number;

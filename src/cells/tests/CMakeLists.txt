@@ -21,6 +21,7 @@ target_include_directories(cellstestbase
 )
 
 add_executable(cellstest
+    LocalScopeTest.cc
     CellTest.cc
 )
 add_test(NAME CellsTest COMMAND cellstest)

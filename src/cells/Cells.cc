@@ -601,7 +601,14 @@ void Object::initLocalVars(CellI& method, CellI& frame)
     for (auto& slot : vars.membersList()) {
         auto& key = slot[w.id.key];
         auto var = std::make_unique<Object>(w, w.std.op.Var, fmt::format("var {}", key.label()));
-        var->set(w.id.type, slot[w.id.value][w.id.type]);
+        // Manually built functions can also supply just a schema.
+        auto& type = slot[w.id.value][w.id.type];
+        if (&type == &w.std.op.Var && vars.has(key)) {
+            var->copyMemberFrom(vars[key], w.id.type);
+            var->copyMemberFrom(vars[key], w.id.ast);
+        } else {
+            var->set(w.id.type, type);
+        }
         locals.set(key, *var);
         var.release();
     }

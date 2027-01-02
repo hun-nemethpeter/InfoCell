@@ -974,6 +974,12 @@ Ast::Call& Ast::Var::operator()(const std::string& method)
     return w.ast.call(*(*this), method);
 }
 
+Ast::VarDecl::VarDecl(World& w, Var& variable) :
+    BaseT<VarDecl>(w, w.std.ast.VarDecl, "ast.VarDecl")
+{
+    set(w.id.variable, variable);
+}
+
 Ast::UnknownVar::UnknownVar(World& w, CellI& value) :
     BaseT<UnknownVar>(w, w.std.ast.UnknownVar, "ast.UnknownVar")
 {
@@ -1368,6 +1374,28 @@ Ast::For& Ast::for_(const std::string& varName)
 Ast::For& Ast::for_(const std::string& varName, List& defaults)
 {
     return for_(varName).values(defaults);
+}
+
+Ast::VarDecl& Ast::let_(Var& variable)
+{
+    return VarDecl::New(w, variable);
+}
+
+Ast::VarDecl& Ast::let_(Var& variable, Base& value)
+{
+    auto& declaration = let_(variable);
+    declaration.set(w.id.value, value);
+    return declaration;
+}
+
+Ast::VarDecl& Ast::let_(const std::string& name, Base& value)
+{
+    return let_(var_(name), value);
+}
+
+Ast::VarDecl& Ast::let_(const std::string& name)
+{
+    return let_(var_(name));
 }
 
 Ast::Var& Ast::var_(CellI& name)

@@ -22,4 +22,23 @@ A `factorial(0)` értéke 1. A többi hívás megszorozza a visszakapott érték
 
 A **17 teszt** gombbal összehasonlíthatod az eredeti C++ tesztfüggvény elvárt és tényleges eredményeit.
 
+## Azonos nevű változók egy hívásban
+
+Az alábbi C++ példában az `AstHelper` függvényei egy függvény törzsét építik fel. A függvény **1**-et ad vissza. A belső blokkban a második `a` értéke 2-ről 3-ra változik. A ciklus minden lépésben a harmadik `a`-ba teszi az aktuális elemet.
+
+```cpp
+fn.instructions(
+    let_("a", _(_1_)),
+    block(
+        let_("a", _(_2_)),
+        var_("a") = _(_3_)),
+    for_("a").in(_(items))(block(
+        var_("last") = *var_("a"))),
+    return_(*var_("a")));
+```
+
+A `let_` az aktuális blokkban deklarál változót. A kezdőérték még a külső változóra hivatkozhat. Ugyanabban a blokkban egy név csak egyszer deklarálható. A `let_("a")` kezdőérték nélkül minden belépéskor törli az előző értéket. A `var_` a legközelebbi látható változót használja. A korábbi programokkal való kompatibilitás érdekében ismeretlen névnél a függvény hatókörében hoz létre egy változót. A példában ilyen a `last`.
+
+A feloldott AST-ben a blokk `localScope` éle egy `std::LocalScope` sejtre mutat. A `symbols` térképben a névhez tartozó `std::LocalSymbol` sejtet találod, a `parent` éllel pedig a külső hatókört éred el. Az `ast::Var.symbol` közvetlenül a szimbólumra mutat. Ugyanez a sejt a kulcs a `Function.localVars` és a `StackFrame.localVars` tárolóban. Rekurzív híváskor a szimbólum közös, az értéket tároló `op::Var` minden keretben külön sejt.
+
 [Vissza a Get példához](./index.md)
