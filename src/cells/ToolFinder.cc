@@ -10,7 +10,7 @@
 #include "util/Log.h"
 #include <fmt/ostream.h>
 
-#include <optional>
+#include <algorithm>
 #include <sstream>
 
 // spdlog needs this https://fmt.dev/latest/api/#ostream-api to be able to print
@@ -763,12 +763,22 @@ CellI* lookupBinding(CellI& variable, CellI* frame)
     }
 }
 
-// Read only data already available in the prompt or an enclosing frame.
+using Bindings = ToolFinder::SolverStateNode::Bindings;
+
+CellI* bindingOf(const Bindings& bindings, CellI& variable)
+{
+    auto it = bindings.find(&variable);
+    return it == bindings.end() ? nullptr : it->second;
+}
+
 // Matching never activates an initializer or reads a cached op::Var value.
-CellI* inputValue(CellI& operand, CellI* frame)
+CellI* inputValue(CellI& operand, CellI* frame, const Bindings& bindings)
 {
     auto& id = operand.w.id;
     if (&operand.__type__() == &operand.w.std.op.ConstVar && operand.has(id.value)) return &operand[id.value];
+    if (&operand.__type__() == &operand.w.std.op.UnknownVar && operand.has(id.value)) {
+        return bindingOf(bindings, operand[id.value]);
+    }
     return lookupBinding(operand, frame);
 }
 
@@ -785,8 +795,8 @@ CellI* declaredSymbol(CellI& variable, CellI& scope)
 class MatchFrame final : public Object
 {
 public:
-    MatchFrame(CellI& scope, CellI* parent) :
-        Object(scope.w, scope.w.std.MatchFrame), locals(Index::createOwned(scope.w))
+    MatchFrame(CellI& scope, const std::shared_ptr<MatchFrame>& parent) :
+        Object(scope.w, scope.w.std.MatchFrame), parent(parent), locals(Index::createOwned(scope.w))
     {
         if (parent) set(w.id.parent, *parent);
         set(w.id.localScope, scope);
@@ -801,34 +811,80 @@ public:
         return true;
     }
 
+    std::shared_ptr<MatchFrame> fork()
+    {
+        auto copy = std::make_shared<MatchFrame>((*this)[w.id.localScope], parent);
+        for (auto& member : locals->membersList()) {
+            auto& key = member[w.id.key];
+            if (locals->has(key)) copy->locals->set(key, (*locals)[key]);
+        }
+        return copy;
+    }
+
+    const std::shared_ptr<MatchFrame> parent;
+
 private:
     std::unique_ptr<Index> locals;
 };
 } // namespace
 
-// Keep control flow separate from the operand search. Each suspended goal
-// owns its frame until its last child returns. A deque keeps parent addresses
-// stable even when a nested loop or block adds another goal.
+// A row is one still viable assignment for the whole query. Keep its
+// witnesses private until all the conditions have succeeded. Locals belong
+// to the current lexical frame, while unknowns survive leaving that frame.
 class ToolFinder::KnowledgeMatch
 {
+    // A group records all the entries proving one statement for the same
+    // assignment. Share the prefix instead of copying the entire history
+    // or multiplying identical alternatives at every subsequent statement.
+    struct Witness
+    {
+        Witness* previous;
+        std::vector<CellI*> entries;
+        bool used = false;
+    };
+
+    struct Row
+    {
+        std::shared_ptr<const Bindings> bindings = std::make_shared<Bindings>();
+        std::shared_ptr<MatchFrame> frame;
+        Witness* witness = nullptr;
+
+        CellI* read(CellI& operand) const { return inputValue(operand, frame.get(), *bindings); }
+
+        void enter(CellI& scope) { frame = std::make_shared<MatchFrame>(scope, frame); }
+        void leave() { frame = frame->parent; }
+    };
+    using Rows = std::vector<Row>;
+
+    struct Results
+    {
+        Rows rows;
+        // Only merge alternatives for the same input row. Earlier statements
+        // or lexical frames may differ even when their bindings agree.
+        std::map<Bindings, size_t> byBinding;
+    };
+
     struct Loop
     {
+        struct Item
+        {
+            CellI* value;
+            CellI* end;
+            Rows prefix;
+        };
+
         CellI* symbol   = nullptr;
         CellI* exact    = nullptr;
         CellI* position = nullptr;
-        std::deque<std::pair<CellI*, CellI*>> pending;
-        bool matched = false;
+        std::deque<Item> pending;
+        Rows inputs;
+        Results results;
     };
 
     struct Goal
     {
-        Goal(CellI& cell, MatchFrame* parent, bool collect) :
-            cell(cell), parent(parent), collect(collect) {}
-
         CellI& cell;
-        MatchFrame* parent;
         bool collect;
-        std::optional<MatchFrame> frame;
         CellI* next = nullptr;
         std::unique_ptr<Loop> loop;
     };
@@ -836,82 +892,111 @@ class ToolFinder::KnowledgeMatch
     ToolFinder& finder;
     ID& id;
     List& entries;
-    std::set<CellI*> seen;
     std::set<CellI*> active;
     std::deque<Goal> goals;
+    std::deque<Witness> witnesses;
+    // A child consumes the current rows and returns only their successful
+    // extensions. The explicit goal stack also handles deep nesting.
+    Rows rows;
 
-    void push(CellI& cell, MatchFrame* parent, bool collect)
+    void push(CellI& cell, bool collect)
     {
         if (!active.insert(&cell).second) throw "Cyclic description input";
-        goals.emplace_back(cell, parent, collect);
+        goals.push_back({ cell, collect, nullptr, nullptr });
     }
 
-    // A block returns its distinct witnesses in statement order. Inside a
-    // loop they only prove the current iteration, never an outer result.
-    void accept(const Goal& goal, CellI& entry)
+    void accept(Results& results, const Row& row, CellI* entry)
     {
-        if (goal.collect && seen.insert(&entry).second) entries.add(entry);
-    }
-
-    bool matchExpression(Goal& goal)
-    {
-        SolverState search(&finder.m_knowledge[id.rootNode], finder, goal.cell, DescriptionKind::knowledge);
-        search.startSolverNode().m_matchFrame = goal.parent;
-        search.m_saveCapturePaths = false;
-        bool matched = false;
-        search.m_resultFn = [&](SolverStateNode& last) {
-            if (auto* entry = terminalEntry(*last.m_nodePtr)) {
-                matched = true;
-                accept(goal, *entry);
-                if (!goal.collect) search.m_nextStates.clear();
+        auto [it, fresh] = results.byBinding.try_emplace(*row.bindings, results.rows.size());
+        if (fresh) {
+            auto& output = results.rows.emplace_back(row);
+            if (entry) {
+                witnesses.push_back({ row.witness, {} });
+                output.witness = &witnesses.back();
             }
-        };
-        search.run();
-        return matched;
+        }
+        if (entry) results.rows[it->second].witness->entries.push_back(entry);
     }
 
-    // An empty optional means a child was scheduled. The next visit receives
-    // its result. A false result stops just the enclosing conjunction.
-    std::optional<bool> matchBlock(Goal& goal, CellI& key, bool success)
+    void matchExpression(const Goal& goal)
     {
-        if (!success) return false;
+        Results results;
+        for (auto& row : rows) {
+            results.byBinding.clear();
+            SolverState search(&finder.m_knowledge[id.rootNode], finder, goal.cell, DescriptionKind::knowledge);
+            search.m_saveCapturePaths = false;
+            auto& start               = search.startSolverNode();
+            start.m_matchFrame        = row.frame.get();
+            start.m_bindings          = row.bindings;
+            search.m_resultFn = [&](SolverStateNode& last) {
+                if (auto* entry = terminalEntry(*last.m_nodePtr)) {
+                    // A wildcard leaves its operand unconstrained. A literal
+                    // on another branch may still bind it for a later goal.
+                    Row result{ last.m_bindings, row.frame, row.witness };
+                    accept(results, result, goal.collect ? entry : nullptr);
+                }
+            };
+            search.run();
+        }
+        rows = std::move(results.rows);
+    }
+
+    void declareLocal(CellI& declaration, CellI& scope)
+    {
+        auto* symbol = declaredSymbol(declaration[id.variable], scope);
+        if (!symbol) {
+            rows.clear();
+            return;
+        }
+        if (declaration.missing(id.value)) return;
+
+        Rows initialized;
+        for (auto& row : rows) {
+            auto* value = row.read(declaration[id.value]);
+            if (!value) continue;
+            // Earlier statements may have forked on an unknown. The
+            // initializer can now be different for each surviving row.
+            if (row.frame.use_count() > 1) row.frame = row.frame->fork();
+            if (row.frame->bind(*symbol, *value)) initialized.push_back(std::move(row));
+        }
+        rows = std::move(initialized);
+    }
+
+    bool matchBlock(Goal& goal, CellI& key)
+    {
         auto& block = goal.cell;
-        if (!goal.frame) {
-            if (block.missing(id.localScope) || block.missing(key)) return false;
-            goal.frame.emplace(block[id.localScope], goal.parent);
+        if (!goal.next) {
+            if (block.missing(id.localScope) || block.missing(key)) {
+                rows.clear();
+                return true;
+            }
+            for (auto& row : rows) row.enter(block[id.localScope]);
             if (block[key].has(id.first)) goal.next = &block[key][id.first];
-        }
-        while (goal.next) {
-            auto& statement = (*goal.next)[id.value];
+        } else {
             goal.next = goal.next->getNextOrNullptr();
-            if (&statement.__type__() != &finder.std.ast.VarDecl) {
-                push(statement, &*goal.frame, goal.collect);
-                return std::nullopt;
-            }
-            auto* symbol = declaredSymbol(statement[id.variable], block[id.localScope]);
-            if (!symbol) return false;
-            if (statement.has(id.value)) {
-                auto* value = inputValue(statement[id.value], &*goal.frame);
-                if (!value || !goal.frame->bind(*symbol, *value)) return false;
-            }
         }
+        while (goal.next && !rows.empty()) {
+            auto& statement = (*goal.next)[id.value];
+            if (&statement.__type__() != &finder.std.ast.VarDecl) {
+                push(statement, goal.collect);
+                return false;
+            }
+            declareLocal(statement, block[id.localScope]);
+            goal.next = goal.next->getNextOrNullptr();
+        }
+        for (auto& row : rows) row.leave();
         return true;
     }
 
     bool startLoop(Goal& goal)
     {
-        auto& cell      = goal.cell;
-        auto* container = inputValue(cell[id.container], goal.parent);
+        auto& cell  = goal.cell;
+        auto& loop  = *goal.loop;
+        auto& input = loop.inputs.back();
+        loop.results.byBinding.clear();
+        loop.exact = nullptr;
+        auto* container = input.read(cell[id.container]);
         if (!container) return false;
-        goal.loop = std::make_unique<Loop>();
-        auto& loop = *goal.loop;
-        if (cell.has(id.statement)) {
-            if (cell.missing(id.localScope)) return false;
-            loop.symbol = declaredSymbol(cell[id.variable], cell[id.localScope]);
-            if (!loop.symbol) return false;
-        } else if (cell.missing(id.values)) {
-            return false;
-        }
 
         // Resolve the header in the enclosing frame, before binding the new
         // variable. Use the same literal escaping and separators as Register.
@@ -920,71 +1005,123 @@ class ToolFinder::KnowledgeMatch
         builder.forPrefix(*container);
         if (cell.has(id.values)) {
             for (auto& item : cell[id.values]) {
-                auto* value = inputValue(item, goal.parent);
+                auto* value = input.read(item);
                 if (!value) return false;
                 builder.forItem(*value, loop.pending.empty());
-                loop.pending.emplace_back(value, nullptr);
+                loop.pending.push_back({ value, nullptr, {} });
             }
             if (!finder.m_knowledge.hasKey(key)) return false;
             loop.exact = &finder.m_knowledge.getValue(key);
-            return true;
+        } else {
+            loop.position = &finder.m_knowledge[id.rootNode];
+            for (auto& token : key) {
+                if (!finder.checkConstValue(loop.position, token)) return false;
+            }
         }
-
-        loop.position = &finder.m_knowledge[id.rootNode];
-        for (auto& token : key) {
-            if (!finder.checkConstValue(loop.position, token)) return false;
-        }
+        rows.push_back(input);
         return true;
     }
 
-    std::optional<bool> matchFor(Goal& goal, bool success)
+    void acceptHeader(Goal& goal, CellI& entry)
     {
-        if (!goal.loop && !startLoop(goal)) return false;
-        auto& loop = *goal.loop;
-        if (loop.exact) {
-            if (!success) return false;
-            if (loop.pending.empty() || goal.cell.missing(id.statement)) {
-                accept(goal, *loop.exact);
-                return true;
-            }
-        } else if (success) {
-            // A successful prefix may itself be a complete registered list.
-            // Failure prunes its extensions, leaving sibling prefixes intact.
-            auto* position = loop.position;
-            if (auto* entry = terminalEntry(*position)) {
-                accept(goal, *entry);
-                if (!goal.collect) return true;
-                loop.matched = true;
-            }
-            if (!goal.frame || finder.checkConstKeyValue(position, id.op, id.next)) {
-                forEachLiteral(*position, [&](CellI& value, CellI& end) {
-                    loop.pending.emplace_back(&value, &end);
-                });
-            }
-        }
-        while (!loop.pending.empty()) {
-            auto [value, end] = loop.pending.front();
-            loop.pending.pop_front();
-            goal.frame.emplace(goal.cell[id.localScope], goal.parent);
-            if (!goal.frame->bind(*loop.symbol, *value)) {
-                if (loop.exact) return false;
-                continue;
-            }
-            loop.position = end;
-            push(goal.cell[id.statement], &*goal.frame, false);
-            return std::nullopt;
-        }
-        return loop.matched;
+        for (auto& row : rows) accept(goal.loop->results, row, goal.collect ? &entry : nullptr);
     }
 
-    std::optional<bool> advance(Goal& goal, bool success)
+    // Only the rows satisfying this entire prefix may try its extensions.
+    // Sibling prefixes keep their own alternatives, including the empty list.
+    void advancePrefix(Goal& goal, bool first)
+    {
+        auto& loop = *goal.loop;
+        auto* position = loop.position;
+        if (auto* entry = terminalEntry(*position)) acceptHeader(goal, *entry);
+        if (first || finder.checkConstKeyValue(position, id.op, id.next)) {
+            forEachLiteral(*position, [&](CellI& value, CellI& end) {
+                loop.pending.push_back({ &value, &end, rows });
+            });
+        }
+    }
+
+    bool scheduleIteration(Goal& goal)
+    {
+        auto& loop = *goal.loop;
+        while (!loop.pending.empty()) {
+            auto item = std::move(loop.pending.front());
+            loop.pending.pop_front();
+            // The exact list is sequential. A trie alternative instead resumes
+            // the assignments for its own prefix.
+            if (!loop.exact) {
+                rows = std::move(item.prefix);
+                loop.position = item.end;
+            }
+            for (auto& row : rows) {
+                row.enter(goal.cell[id.localScope]);
+                if (!row.frame->bind(*loop.symbol, *item.value)) {
+                    // Every row binds the same item to the same typed symbol.
+                    rows.clear();
+                    break;
+                }
+            }
+            if (rows.empty()) {
+                if (loop.exact) loop.pending.clear();
+                continue;
+            }
+            push(goal.cell[id.statement], false);
+            return true;
+        }
+        return false;
+    }
+
+    bool matchFor(Goal& goal)
+    {
+        auto& cell = goal.cell;
+        bool first = !goal.loop;
+        if (first) {
+            goal.loop = std::make_unique<Loop>();
+            if (cell.has(id.statement) && cell.has(id.localScope)) {
+                goal.loop->symbol = declaredSymbol(cell[id.variable], cell[id.localScope]);
+            }
+            if (cell.has(id.statement) ? !goal.loop->symbol : cell.missing(id.values)) {
+                rows.clear();
+                return true;
+            }
+            goal.loop->inputs.swap(rows);
+            std::reverse(goal.loop->inputs.begin(), goal.loop->inputs.end());
+        } else {
+            for (auto& row : rows) row.leave();
+        }
+
+        auto& loop = *goal.loop;
+        while (!loop.inputs.empty()) {
+            if (!first || startLoop(goal)) {
+                if (loop.exact) {
+                    if (loop.pending.empty() || cell.missing(id.statement)) {
+                        acceptHeader(goal, *loop.exact);
+                        loop.pending.clear();
+                    }
+                } else if (!rows.empty()) {
+                    advancePrefix(goal, first);
+                }
+                if (scheduleIteration(goal)) return false;
+            }
+            loop.pending.clear();
+            loop.inputs.pop_back();
+            rows.clear();
+            first = true;
+        }
+        rows = std::move(loop.results.rows);
+        return true;
+    }
+
+    bool advance(Goal& goal)
     {
         auto& type = goal.cell.__type__();
         auto& ast  = finder.std.ast;
-        if (&type == &ast.For) return matchFor(goal, success);
-        if (&type == &ast.Block) return matchBlock(goal, id.asts, success);
-        if (&type == &ast.Description) return matchBlock(goal, id.prompt, success);
-        return matchExpression(goal);
+        if (&type == &ast.For) return matchFor(goal);
+        if (&type == &ast.Block || &type == &ast.Description) {
+            return matchBlock(goal, &type == &ast.Block ? id.asts : id.prompt);
+        }
+        matchExpression(goal);
+        return true;
     }
 
 public:
@@ -993,19 +1130,25 @@ public:
 
     void run(CellI& root)
     {
-        push(root, nullptr, true);
-        bool success = true;
+        rows.emplace_back();
+        push(root, true);
         while (!goals.empty()) {
-            auto result = advance(goals.back(), success);
-            if (!result.has_value()) {
-                success = true; // Start the newly pushed goal.
-                continue;
-            }
-            success = *result;
+            if (!advance(goals.back())) continue;
             active.erase(&goals.back().cell);
             goals.pop_back();
         }
-        if (!success) entries.clear();
+        // A later condition may have eliminated an entire branch. Mark only
+        // complete proofs, then emit the surviving entries in statement order.
+        for (auto& row : rows) {
+            for (auto* p = row.witness; p && !p->used; p = p->previous) p->used = true;
+        }
+        std::set<CellI*> seen;
+        for (auto& witness : witnesses) {
+            if (!witness.used) continue;
+            for (auto* entry : witness.entries) {
+                if (seen.insert(entry).second) entries.add(*entry);
+            }
+        }
     }
 };
 
@@ -1024,11 +1167,13 @@ std::unique_ptr<List> ToolFinder::findMatches(CellI& description, DescriptionKin
         }
         return ret;
     }
-    auto& type = description.__type__();
-    if (descriptionKind == DescriptionKind::knowledge &&
-        (&type == &std.ast.For || &type == &std.ast.Block || &type == &std.ast.Description)) {
-        if (result == LookupResult::entries) KnowledgeMatch(*this, *ret).run(description);
-        return ret;
+    if (descriptionKind == DescriptionKind::knowledge) {
+        if (result == LookupResult::entries) {
+            KnowledgeMatch(*this, *ret).run(description);
+            return ret;
+        }
+        auto& type = description.__type__();
+        if (&type == &std.ast.For || &type == &std.ast.Block || &type == &std.ast.Description) return ret;
     }
     SolverState solverState(&index[id.rootNode], *this, description, descriptionKind);
     solverState.m_saveCapturePaths = result == LookupResult::builders;
@@ -1445,6 +1590,12 @@ void matchPatternInput(SearchNode& node, const DescriptionField& field)
         }
     } else if (kind == Kind::unknown) {
         if (value.missing(id.value)) return;
+        if (node.m_bindings) {
+            if (auto* bound = bindingOf(*node.m_bindings, value[id.value])) {
+                matchValue(node.addChild(), key, *bound);
+                return;
+            }
+        }
         auto* prefix = node.m_nodePtr;
         if (node.checkConstValue(prefix, key) && node.checkConstKeyValue(prefix, id.op, id.value)) {
             forEachLiteral(*prefix, [&](CellI& literal, CellI&) {
@@ -1601,7 +1752,8 @@ ToolFinder::SolverStateNode::SolverStateNode(SolverState& state, SolverPointer s
     m_capturedPath(parent.m_capturedPath),
     m_capturedValue(parent.m_capturedValue),
     m_capturedVar(parent.m_capturedVar),
-    m_matchFrame(parent.m_matchFrame)
+    m_matchFrame(parent.m_matchFrame),
+    m_bindings(parent.m_bindings)
 {
 }
 
@@ -1654,6 +1806,16 @@ bool ToolFinder::SolverStateNode::evaluate()
             return ret;
         }
         if (command.m_kind == SubCommand::Kind::checkAndCaptureValue) {
+            if (m_bindings) {
+                // A bound input follows a literal edge in matchPatternInput.
+                // Only a new binding needs a private copy for this branch.
+                auto next = std::make_shared<Bindings>(*m_bindings);
+                auto [it, inserted] = next->emplace(command.m_key2, command.m_key1);
+                if (!inserted && it->second != command.m_key1) return false;
+                m_bindings = std::move(next);
+                continue;
+            }
+            // Tool synthesis still emits one assignment builder and its path.
             if (m_capturedValue || m_capturedVar) {
                 if (m_capturedValue != command.m_key1) {
                     return false;
@@ -1726,6 +1888,7 @@ void ToolFinder::SolverStateNode::syncMatchState(const SolverStateNode& other)
     m_capturedValue = other.m_capturedValue;
     m_capturedVar   = other.m_capturedVar;
     m_matchFrame    = other.m_matchFrame;
+    m_bindings      = other.m_bindings;
 }
 
 ToolFinder::SolverStateNode& ToolFinder::SolverStateNode::addNext(SolverStateNode*& solverNodePtr)

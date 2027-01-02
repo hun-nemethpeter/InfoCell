@@ -111,4 +111,29 @@ Minden külső értékhez teljesülnie kell a blokk összes feltételének. A be
 
 Önálló blokk vagy promptlista esetén a `matchEntries` az összes feltétel teljesülésekor adja vissza a megfelelő `ToolEntry` sejteket, a feltételek sorrendjében, ismétlés nélkül. A blokk első sikertelen feltételénél az eredmény üres. A `let_` kezdőértéke lehet konstans vagy már megkötött változó. Az illesztés nem hajt végre számítást a kezdőérték előállításához.
 
+### Közös ismeretlen több feltételben
+
+A következő lekérdezés olyan `X` értéket keres, amely mindkét halmazban szerepel a regisztrált tények szerint. A második halmazhoz már ismert az 1, a 2 és a 3. Az elsőhöz kezdetben csak a 4 tartozik, ezért nincs közös érték. A 2 felvétele után a két, 2-re vonatkozó tényt kapjuk vissza.
+
+```cpp
+Object unknown(w, std.Number, "X");
+auto inFirst = [&](CellI& value) -> Ast::Base& {
+    return ast.equal(ast.call(ast._(set1), "contains")(id.value, value), ast.true_());
+};
+auto& common = compiler.compileAsPrompt(ast.block(
+    inFirst(ast.unknown_(unknown)), contains(ast.unknown_(unknown))));
+finder.addPrompt(compiler.compileAsPrompt(inFirst(ast._(w._4_))));
+assert(finder.matchEntries(common, kind)->empty());
+
+auto& shared = compiler.compileAsPrompt(inFirst(ast._(w._2_)));
+finder.addPrompt(shared);
+auto both = finder.matchEntries(common, kind);
+assert(both->size() == 2);
+assert(&(*both)[id.first][id.value][id.effect] == &shared);
+```
+
+Az `unknown_(unknown)` két külön kifejezésben is ugyanazt az ismeretlent jelöli, mert a két `op::UnknownVar.value` él ugyanarra a sejtre mutat. Két azonos nevű, különálló sejt egymástól függetlenül köthető meg.
+
+A kötés egy keresési ágon belül a teljes lekérdezésre érvényes, a `for` összes iterációjára is. A ciklusváltozó közben minden iterációban új értéket kaphat. A regisztrált helyettesítő minta önmagában nem ad értéket az ismeretlennek. A már megkötött értéket a `let_` és a ciklus fejléce is felhasználhatja. Az illesztés végén a kötések megszűnnek, a prompt változatlan marad.
+
 [Vissza a Get példához](./index.md)

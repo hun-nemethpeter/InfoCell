@@ -111,4 +111,29 @@ Every condition in the block must hold for each outer value. One fully matching 
 
 For a standalone block or prompt list, `matchEntries` returns the distinct matching `ToolEntry` cells in statement order once every condition holds. The first failed condition makes the block result empty. A `let_` initializer can be a constant or an already bound variable. Matching does not run computations to produce an initial value.
 
+### Sharing an unknown across conditions
+
+This query looks for an `X` that belongs to both sets according to the registered facts. The second set already has facts for 1, 2 and 3. Initially the first set has only 4, so there is no common value. Adding 2 returns the two facts about 2.
+
+```cpp
+Object unknown(w, std.Number, "X");
+auto inFirst = [&](CellI& value) -> Ast::Base& {
+    return ast.equal(ast.call(ast._(set1), "contains")(id.value, value), ast.true_());
+};
+auto& common = compiler.compileAsPrompt(ast.block(
+    inFirst(ast.unknown_(unknown)), contains(ast.unknown_(unknown))));
+finder.addPrompt(compiler.compileAsPrompt(inFirst(ast._(w._4_))));
+assert(finder.matchEntries(common, kind)->empty());
+
+auto& shared = compiler.compileAsPrompt(inFirst(ast._(w._2_)));
+finder.addPrompt(shared);
+auto both = finder.matchEntries(common, kind);
+assert(both->size() == 2);
+assert(&(*both)[id.first][id.value][id.effect] == &shared);
+```
+
+Both calls to `unknown_(unknown)` refer to the same unknown because their `op::UnknownVar.value` edges point to the same cell. Different cells with identical labels can bind independently.
+
+Within a search branch, a binding applies to the whole query, including every iteration of a `for` loop. The loop variable can change on each iteration. A registered wildcard alone leaves an unknown unbound. A `let_` initializer or a loop header can read a previously bound value. The bindings expire at the end of the match and the prompt stays unchanged.
+
 [Back to Get](./index.md)

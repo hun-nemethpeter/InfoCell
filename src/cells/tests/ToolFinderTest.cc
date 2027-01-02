@@ -897,6 +897,288 @@ TEST_F(ForMatchTest, SuspendedFramesAreReleasedOnFailureAndException)
     EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, complete);
 }
 
+TEST_F(ForMatchTest, UnknownMustAgreeAcrossSeparateExpressions)
+{
+    auto& a = w.ast;
+    auto& first = pair(_1_, _3_);
+    pair(_2_, _4_);
+    auto& block = compiler.compileAsPrompt(a.block(
+        a.equal(a._(_1_), a.unknown_(capture)),
+        a.equal(a._(_2_), a.unknown_(capture))));
+    EXPECT_TRUE(matches(block).empty());
+    auto& second = pair(_2_, _3_);
+    EXPECT_EQ(matches(block), (std::set<CellI*> { &first, &second }));
+}
+
+TEST_F(ForMatchTest, KeepsOnlyCompleteAlternativesInStatementOrder)
+{
+    auto& a = w.ast;
+    auto& first = pair(_1_, _3_);
+    auto& second = pair(_1_, _4_);
+    pair(_1_, _5_);
+    auto& third = pair(_3_, _2_);
+    auto& fourth = pair(_4_, _2_);
+    auto& x = a.unknown_(capture);
+    auto& block = compiler.compileAsPrompt(a.block(
+        a.equal(a._(_1_), x), a.equal(x, a._(_2_)), contains(x)));
+    fact(_4_);
+    auto result = matchEntries(block, DescriptionKind::knowledge);
+    ASSERT_EQ(result->size(), 3);
+    EXPECT_EQ(&(*result)[id.first][id.value][id.effect], &second);
+    EXPECT_EQ(&(*result)[id.first][id.next][id.value][id.effect], &fourth);
+    fact(_3_);
+    result = matchEntries(block, DescriptionKind::knowledge);
+    ASSERT_EQ(result->size(), 6);
+    auto* node = &(*result)[id.first];
+    for (auto group : { std::set<CellI*>{ &first, &second }, std::set<CellI*>{ &third, &fourth } }) {
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_EQ(group.erase(&(*node)[id.value][id.effect]), 1);
+            node = node->getNextOrNullptr();
+        }
+    }
+}
+
+TEST_F(ForMatchTest, MultipleUnknownsUseCellIdentityEvenWithinOneExpression)
+{
+    auto& a = w.ast;
+    Object other(w, std.Number, "x");
+    auto& x = a.unknown_(capture);
+    auto& y = a.unknown_(other);
+    auto& different = pair(_1_, _2_);
+    auto& same = pair(_3_, _3_);
+    auto& both = compiler.compileAsPrompt(a.equal(x, y));
+    auto& repeated = compiler.compileAsPrompt(a.equal(x, a.unknown_(capture)));
+    EXPECT_EQ(matches(both), (std::set<CellI*> { &different, &same }));
+    EXPECT_EQ(matches(repeated), (std::set<CellI*> { &same }));
+    auto& linked = compiler.compileAsPrompt(a.block(
+        a.equal(x, y), a.equal(y, a._(_4_)), a.equal(x, a._(_5_))));
+    auto& right = pair(_2_, _4_);
+    pair(_3_, _5_);
+    EXPECT_TRUE(matches(linked).empty());
+    auto& left = pair(_1_, _5_);
+    EXPECT_EQ(matches(linked), (std::set<CellI*> { &different, &right, &left }));
+}
+
+TEST_F(ForMatchTest, NestedBlocksShareUnknownsAcrossPromptEntries)
+{
+    auto& a = w.ast;
+    Ast::Description description(w);
+    description.addPrompt(w.list(
+        a.equal(a._(_1_), a.unknown_(capture)),
+        a.block(a.let_("x", a._(_2_)), a.equal(a.var_("x"), a.unknown_(capture))),
+        contains(a.unknown_(capture))));
+    auto& query = compiler.compileAsPrompt(description);
+    pair(_1_, _3_);
+    pair(_2_, _4_);
+    fact(_3_);
+    fact(_4_);
+    EXPECT_TRUE(matches(query).empty());
+    pair(_1_, _4_);
+    EXPECT_EQ(matches(query).size(), 3);
+}
+
+TEST_F(ForMatchTest, UnknownMustAgreeAcrossIterationsAndExplicitValues)
+{
+    auto& a = w.ast;
+    auto& prefix = header({ &_1_ });
+    auto& full = header({ &_1_, &_2_ });
+    auto& sibling = header({ &_2_ });
+    auto& x = a.var_("x");
+    auto& condition = a.equal(x, a.unknown_(capture));
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(condition));
+    auto& exact = compiler.compileAsPrompt(a.for_(x, w.list(a._(_1_), a._(_2_))).in(a._(source))(condition));
+    pair(_1_, _3_);
+    pair(_2_, _4_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &prefix, &sibling }));
+    EXPECT_TRUE(matches(exact).empty());
+    pair(_1_, _4_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &prefix, &full, &sibling }));
+    EXPECT_EQ(matches(exact), (std::set<CellI*> { &full }));
+}
+
+TEST_F(ForMatchTest, InnerLoopAlternativesRemainAvailableToLaterConditions)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_ });
+    headerFor(target, { &_2_ });
+    headerFor(target, { &_3_ });
+    auto& x = a.var_("x");
+    auto& u = a.unknown_(capture);
+    auto& inner = a.for_(x).in(a._(target))(a.equal(x, u));
+    auto& loop = compiler.compileAsPrompt(a.for_(x).in(a._(source))(a.block(inner, a.equal(x, u))));
+    pair(_2_, _4_);
+    pair(_3_, _5_);
+    pair(_1_, _6_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_1_, _5_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, ConditionsBeforeAndAfterALoopConstrainItsHeaders)
+{
+    auto& a = w.ast;
+    header({ &_1_ });
+    auto& valid = header({ &_2_ });
+    auto& first = pair(_3_, _4_);
+    pair(_3_, _5_);
+    pair(_1_, _5_);
+    pair(_2_, _4_);
+    auto& last = pair(_4_, _6_);
+    auto& x = a.unknown_(capture);
+    auto& query = compiler.compileAsPrompt(a.block(
+        a.equal(a._(_3_), x), a.for_("i").in(a._(source))(a.equal(a.var_("i"), x)),
+        a.equal(x, a._(_6_))));
+    EXPECT_EQ(matches(query), (std::set<CellI*> { &first, &valid, &last }));
+}
+
+TEST_F(ForMatchTest, UnknownsSurviveNestedOperandsAndLiteralEscaping)
+{
+    auto& a = w.ast;
+    Object key(w, std.String, "key");
+    auto& x = a.unknown_(key);
+    auto& query = compiler.compileAsPrompt(a.block(
+        a.equal(a.get(a._(source), x), a._(_1_)), a.equal(x, a._(id.op))));
+    auto& get = compiler.compileAsPrompt(a.equal(a.get(a._(source), a._(id.__type__)), a._(_1_)));
+    addPrompt(get);
+    pair(id.type, id.op);
+    pair(id.op, id.op);
+    EXPECT_TRUE(matches(query).empty());
+    auto& exact = pair(id.__type__, id.op);
+    EXPECT_EQ(matches(query), (std::set<CellI*> { &get, &exact }));
+}
+
+TEST_F(ForMatchTest, BoundUnknownInitializesBranchLocalWithoutLosingEarlierLocals)
+{
+    auto& a = w.ast;
+    auto& x = a.unknown_(capture);
+    auto& query = compiler.compileAsPrompt(a.block(
+        a.let_("before", a._(_1_)),
+        a.equal(a.var_("before"), x),
+        a.let_("x", x),
+        a.equal(a.var_("x"), a.var_("before")),
+        a.equal(x, a._(_4_))));
+    auto& valid = pair(_1_, _2_);
+    pair(_1_, _3_);
+    auto& back = pair(_2_, _1_);
+    pair(_3_, _4_);
+    EXPECT_TRUE(matches(query).empty());
+    auto& last = pair(_2_, _4_);
+    EXPECT_EQ(matches(query), (std::set<CellI*> { &valid, &back, &last }));
+}
+
+TEST_F(ForMatchTest, EarlierCapturesSelectContainerAndExactLoopValues)
+{
+    auto& a = w.ast;
+    Object container(w, std.Cell, "set");
+    auto& which = a.unknown_(container);
+    auto& x = a.unknown_(capture);
+    auto& query = compiler.compileAsPrompt(a.block(
+        a.equal(a._(_1_), which), a.equal(which, x),
+        a.for_("i", w.list(x)).in(which)(contains(a.var_("i")))));
+    auto& choose = pair(_1_, source);
+    pair(_1_, target);
+    auto& data = pair(source, _3_);
+    pair(target, _4_);
+    auto& selected = header({ &_3_ });
+    headerFor(target, { &_3_ });
+    fact(_4_);
+    EXPECT_TRUE(matches(query).empty());
+    fact(_3_);
+    EXPECT_EQ(matches(query), (std::set<CellI*> { &choose, &data, &selected }));
+}
+
+TEST_F(ForMatchTest, WildcardsNeitherInventNorDiscardUnknownBindings)
+{
+    auto& a = w.ast;
+    auto& headerEntry = header({ &_1_ });
+    Object wildcard(w, std.Number, "any");
+    auto& pattern = compiler.compileAsPrompt(a.equal(a._(_1_), a.unknown_(wildcard)));
+    addPrompt(pattern);
+    auto& x = a.unknown_(capture);
+    auto& query = compiler.compileAsPrompt(a.block(
+        a.for_("i").in(a._(source))(a.equal(a.var_("i"), x)),
+        a.let_("copy", x), contains(a.var_("copy"))));
+    fact(_2_);
+    EXPECT_TRUE(matches(query).empty());
+    pair(_1_, _2_);
+    auto found = matches(query);
+    EXPECT_EQ(found.size(), 2);
+    EXPECT_TRUE(found.contains(&headerEntry));
+    auto& other = pair(_3_, _4_);
+    auto& bound = compiler.compileAsPrompt(a.block(a.equal(a._(_3_), x), a.equal(a._(_1_), x)));
+    EXPECT_EQ(matches(bound), (std::set<CellI*> { &other, &pattern }));
+}
+
+TEST_F(ForMatchTest, EmptyInnerHeaderDoesNotHideAnotherHeaderWithACapture)
+{
+    auto& a = w.ast;
+    auto& outer = header({ &_1_ });
+    headerFor(target, {});
+    headerFor(target, { &_2_ });
+    auto& x = a.unknown_(capture);
+    auto& loop = compiler.compileAsPrompt(a.for_("i").in(a._(source))(a.block(
+        a.for_("j").in(a._(target))(a.equal(a.var_("j"), x)),
+        a.let_("copy", x), contains(a.var_("copy")))));
+    fact(_3_);
+    EXPECT_TRUE(matches(loop).empty());
+    pair(_2_, _3_);
+    EXPECT_EQ(matches(loop), (std::set<CellI*> { &outer }));
+}
+
+TEST_F(ForMatchTest, EquivalentBindingsKeepEveryWitnessAndDiscardFailedPrefixes)
+{
+    auto& a = w.ast;
+    auto& first = pair(_1_, _3_);
+    pair(_1_, _4_);
+    auto& second = pair(_2_, _3_);
+    Object any(w, std.Number, "any");
+    auto& wildcard = compiler.compileAsPrompt(a.equal(a._(_2_), a.unknown_(any)));
+    addPrompt(wildcard);
+    auto& prefix = header({ &_2_ });
+    auto& extended = header({ &_2_, &_2_ });
+    auto& x = a.unknown_(capture);
+    auto& condition = a.equal(a._(_2_), x);
+    auto& loop = a.for_("i").in(a._(source))(a.equal(a.var_("i"), x));
+    auto& block = compiler.compileAsPrompt(a.block(
+        a.equal(a._(_1_), x), condition, loop, condition, a.equal(x, a._(_5_))));
+    EXPECT_TRUE(matches(block).empty());
+    auto& last = pair(_3_, _5_);
+    EXPECT_EQ(matches(block), (std::set<CellI*> { &first, &second, &wildcard, &prefix, &extended, &last }));
+}
+
+TEST_F(ForMatchTest, FailedAndExceptionalCapturesLeaveTheQueryUnchanged)
+{
+    auto& a = w.ast;
+    auto& x = a.unknown_(capture);
+    auto& block = compiler.compileAsPrompt(a.block(a.equal(a._(_1_), x), contains(x)));
+    auto& unknown = block[id.asts][id.first][id.value][id.rhs];
+    auto& params = block[id.asts][id.last][id.value][id.lhs][id.parameters];
+    auto& original = params[id.value];
+    pair(_1_, _2_);
+    pair(_1_, _3_);
+    fact(_4_);
+    auto check = [&] {
+        EXPECT_TRUE(matches(block).empty());
+        params.set(id.value, source);
+        EXPECT_THROW(matchEntries(block, DescriptionKind::knowledge), const char*);
+        params.set(id.value, original);
+        EXPECT_EQ(&unknown[id.value], &capture);
+        EXPECT_EQ(&unknown[id.state], &std.op.State.missingInput);
+        EXPECT_FALSE(capture.has(id.value));
+    };
+    check();
+    const auto live = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) check();
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, live);
+    fact(_3_);
+    EXPECT_EQ(matches(block).size(), 2);
+    fact(_2_);
+    EXPECT_EQ(matches(block).size(), 4);
+    const auto complete = CellI::s_constructed - CellI::s_destructed;
+    for (int i = 0; i < 10; ++i) EXPECT_EQ(matches(block).size(), 4);
+    EXPECT_EQ(CellI::s_constructed - CellI::s_destructed, complete);
+}
+
 TEST_F(ToolFinderTest, SerializeUsesRegisteredKnowledgeKey)
 {
     Object x(w, std.Number, "X");

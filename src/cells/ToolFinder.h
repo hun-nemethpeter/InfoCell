@@ -1,5 +1,6 @@
 #pragma once
 #include <deque>
+#include <map>
 #include <memory>
 
 #include "Ast.h"
@@ -191,6 +192,10 @@ public:
         CellI* m_capturedVar       = nullptr;
         // Borrowed from the iteration. All alternatives see the same immutable bindings.
         CellI* m_matchFrame = nullptr;
+        // Knowledge queries share an immutable substitution until a branch
+        // captures a new variable. Keys are the targets of UnknownVar.value.
+        using Bindings = std::map<CellI*, CellI*>;
+        std::shared_ptr<const Bindings> m_bindings;
     };
 
 protected:
