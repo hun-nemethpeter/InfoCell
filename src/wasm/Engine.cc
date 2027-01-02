@@ -170,6 +170,7 @@ struct Engine {
         Json out=Json::object();
         if(req.value("probe",false))out["probe"]=probe();
         if (req.contains("build")){
+            if (program && program->live.attached()) throw std::runtime_error("Close the live OP before rebuilding");
             program=std::make_unique<Program>(w);
             program->build(req.at("build"));
             out["studioTypes"] = studio.schema(*program);
@@ -181,16 +182,46 @@ struct Engine {
         }
         if(req.contains("task")) out["taskRoot"]=importTask(req);
         if(req.contains("tests"))out["tests"]=checks();
-        if (req.contains("studio")) out["studioResult"] = studio.run(req.at("studio"));
+        if (req.contains("studio")) {
+            if (!program) throw std::runtime_error("No program");
+            out["studioResult"] = studio.run(*program, req.at("studio"));
+        }
         if (req.value("createToolFinder", false)) {
             auto finder = std::make_unique<ToolFinder>(w);
             finder->label("ToolFinder " + std::to_string(finders.size() + 1));
             out["createdFinder"] = id(*finder);
             finders.push_back(std::move(finder));
         }
-        if(!program && (req.contains("start")||req.contains("steps")))throw std::runtime_error("No program");
-        if(req.contains("start"))program->start(program->resolve(req.at("start")));
-        if(req.contains("steps"))out["run"]=program->advance(req.at("steps"),req.value("frame",false));
+        if (req.contains("openOp") || req.contains("closeOp") || req.contains("resetOp")
+            || req.contains("startOp") || req.contains("start") || req.contains("steps")) {
+            if (!program) throw std::runtime_error("No program");
+            auto& p = *program;
+            if (req.contains("openOp") || req.contains("closeOp")) {
+                if (p.running()) throw std::runtime_error("Activation in progress");
+                if (req.contains("openOp")) out["liveOp"] = studio.open(p, req.at("openOp"));
+                else p.live.close();
+                p.runner.reset();
+            }
+            if (req.contains("resetOp")) p.rewindLive();
+            if (req.contains("startOp")) {
+                const auto& op = req.at("startOp");
+                if (!op.is_number_unsigned() || op.get<uint64_t>() > std::numeric_limits<Id>::max())
+                    throw std::invalid_argument("Invalid OP ID");
+                p.start(p.live.root(op.get<Id>()));
+            }
+            if (req.contains("start")) {
+                if (p.live.attached()) throw std::runtime_error("Use the attached OP");
+                p.start(p.resolve(req.at("start")));
+            }
+            if (req.contains("steps")) {
+                try {
+                    out["run"] = p.advance(req.at("steps"), req.value("frame", false));
+                } catch (...) {
+                    if (p.live.attached()) p.rewindLive();
+                    throw;
+                }
+            }
+        }
         std::vector<ToolFinder*> libraries{ &w.stdLib().toolFinder(), &w.arcLib().toolFinder() };
         if (tests) libraries.push_back(&tests->lib.toolFinder());
         if (studio.library) libraries.push_back(&studio.library->toolFinder());

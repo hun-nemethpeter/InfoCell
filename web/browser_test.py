@@ -209,16 +209,22 @@ with sync_playwright() as pw:
         page.select_option("#stSample", "sum")
         page.click("#stBuild")
         wait()
+        page.evaluate("window.original = {worker, session, generation, g, op:session.studioResult.op}")
         page.click("#stCanvas")
-        page.click("#yes")
+        wait()
+        assert page.is_visible("#liveBar") and not page.is_visible("#dialog")
+        assert page.evaluate("liveId(g.start)===original.op && session===original.session && worker===original.worker")
         page.click("#fast")
         wait()
         assert page.evaluate("target(g,current(),'value').num===3")
+        assert page.evaluate("getEdge(original.op,'value')===liveId(target(g,current(),'value').id)")
         page.keyboard.press("Control+z")
-        page.wait_for_function("current().kind==='Get'")
+        wait()
+        assert page.evaluate("g===original.g && session===original.session && current().kind==='Get'")
         print(lang, "PASS AST / OP, editing, both compilers, ToolFinder handoff and activation", flush=True)
 
         page.click("#studioOpen")
+        page.click("#stAst")
         page.select_option("#stSample", "remove")
         if lang == "hu":
             # The sample must also be constructible from an empty draft.
@@ -263,8 +269,11 @@ with sync_playwright() as pw:
         page.fill("#stArg", "blue")
         if lang == "en":
             page.uncheck("#stPresent")
+        result = page.evaluate("session.studioResult")
         page.click("#stCanvas")
-        page.click("#yes")
+        wait()
+        assert page.evaluate("liveId(g.start)") == result["function"]
+        assert page.evaluate("liveId(target(g,current(),'op').id)") == result["op"]
         page.click("#step")
         wait()
         assert page.evaluate("runtime.count===1 && current().kind==='Function'")
@@ -272,6 +281,11 @@ with sync_playwright() as pw:
         wait()
         assert page.locator(".frameCard").count() == 2
         assert "hasMember" in page.inner_text("#stackPane")
+        assert page.evaluate("session===original.session && worker===original.worker")
+        if lang == "hu":
+            page.click("#reset")
+            wait()
+            assert page.evaluate("!runtime && !before && framesIn(g,runtime,selected).length===1")
         page.click("#fast")
         wait()
         assert page.evaluate("runtime.done && !failure")
@@ -280,8 +294,19 @@ with sync_playwright() as pw:
             const {receiver,key}=g.methodInput, self=g.nodes[receiver];
             return !self.links[key] && fields(self).some(k=>title(g.nodes[k])==='other')
         }""")
-        page.keyboard.press("Control+z")
-        page.wait_for_function("current().kind==='Get'")
+        page.click("#reset")
+        wait()
+        assert page.evaluate("!!g.nodes[g.methodInput.receiver].links[g.methodInput.key]") == (lang == "hu")
+        page.click("#finderOpen")
+        assert page.input_value("#tfInstance") == empty
+        assert int(page.input_value("#tfInput")) == built
+        operation("Match")
+        assert page.locator("#tfResult [data-hit]").count() == 1
+        page.click("#cancel")
+        page.click("#liveExit")
+        wait()
+        assert page.evaluate("original.g===g && generation===original.generation && session===original.session")
+        assert page.evaluate("session.studio.records.has(original.op) && !liveView")
         print(lang, "PASS live pins, Index::remove, OP picker, frame step and execution", flush=True)
 
         page.click("#step")

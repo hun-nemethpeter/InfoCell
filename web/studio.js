@@ -66,10 +66,15 @@ function studioExpression(node,brief=false){
 
 // Read the actual OP graph, including compiler-generated Get chains and
 // Activate links. Follow operand edges only, never parent, ast or stack.
-function studioProjection(root){
+function studioProjection(root,ids){
  const {types,studioTypes,trueId,falseId}=session;
  let count=0;
  function read(id,depth){
+  const node=decode(id,depth);
+  ids?.set(node,id);
+  return node
+ }
+ function decode(id,depth){
   if(!id||++count>9*256||depth>40)throw Error(L('A gráf túl nagy vagy hiányos.','Graph too large or incomplete.'));
   const type=typeOf(id),value=getEdge(id,'value'),child=key=>read(getEdge(id,key),depth+1);
   if(type===types.ConstVar){
@@ -313,7 +318,7 @@ function showStudio(title,input,root){
  function refresh(){
   const nodes=Array.from(paths.values(),v=>v.node);
   inputs();
-  const invalidKey=!ast&&isMethod()&&(!binding.key.trim()||binding.key==='other');
+  const invalidKey=!ast&&isMethod()&&(!binding.key.trim()||['other','__type__'].includes(binding.key));
   const invalidMethod=isMethod()&&(!draft.tree.name.trim()||!draft.tree.parameter.trim()||
    ['self','__type__'].includes(draft.tree.parameter)||nodes.some(n=>
     n.kind==='Parameter'&&n.value!==draft.tree.parameter||ast&&n.kind==='Call'&&n.args[0].kind!=='Member'));
@@ -330,7 +335,7 @@ function showStudio(title,input,root){
   expression();
   const r=draft.result;
   msg.className=invalid?'stWarning':'';
-  msg.textContent=invalidKey?L('Adj meg egy kulcsot az állandó „other” kulcstól eltérő névvel.','Enter a key different from the fixed “other” key.'):
+  msg.textContent=invalidKey?L('A próbakulcs nem lehet üres, „other” vagy „__type__”.','Choose a nonempty key other than “other” or “__type__”.'):
    invalidMethod?L('Ellenőrizd a nevet, a paraméterhivatkozásokat és a Call self bemenetét (Member).','Check the name, parameter references and the Call self operand (Member).'):
    invalid?L('Töltsd ki a hiányzó mezőket. A számok 32 bites egészek.','Complete all fields. Numbers must be 32-bit integers.'):
    r?L('Elkészült. A sejteket az azonosítójukra kattintva vizsgálhatod meg.','Ready. Select an ID to inspect its cell.'):
@@ -342,7 +347,9 @@ function showStudio(title,input,root){
   result.innerHTML=r?[['ast','AST'],['function','op::Function'],['op','OP']].map(([key,title])=>
     r[key]?'<button data-explore="'+r[key]+'">'+title+' #'+r[key]+icon('external',12)+'</button>':'').join('')+
     (ast||unknown||pending()?pinButton(ast?r.ast:r.function||r.op):'')+
-    (!ast&&!unknown&&!pending()?'<button id="stCanvas" class="primary" '+(invalidKey?'disabled':'')+'>'+icon('plus',14)+L('Főgráfra','To program')+'</button>':'')+
+    (!ast&&!unknown&&!pending()?
+     (!liveView?'<button id="stCopy" title="'+L('Szerkeszthető másolat új Worldben','Editable copy in a new World')+'" '+(invalidKey?'disabled':'')+'>'+L('Másolat…','Copy…')+'</button>':'')+
+     '<button id="stCanvas" class="primary" '+(invalidKey?'disabled':'')+'>'+icon('play',14)+L('Főgráfra','To program')+'</button>':'')+
     (r.finder?'<button class="primary" id="stFinder">ToolFinder '+icon('arrow',15)+'</button>':''):''
  }
  function render(auto=false){
@@ -430,6 +437,15 @@ function showStudio(title,input,root){
   }catch(err){
    msg.className='stWarning';
    msg.textContent=err.message==='Unknown char!'?L('A kulcs vagy a paraméternév nem támogatott karaktert tartalmaz.','A key or parameter contains an unsupported character.'):err.message
+  }finally{panel.inert=false;panel.setAttribute('aria-busy',false)}
+ }
+ async function openOnCanvas(){
+  panel.inert=true;panel.setAttribute('aria-busy',true);
+  msg.textContent=L('Az élő OP megnyitása…','Opening live OP…');
+  try{
+   await openLiveOp(draft.result.op,binding)
+  }catch(err){
+   msg.className='stWarning';msg.textContent=err.message
   }finally{panel.inert=false;panel.setAttribute('aria-busy',false)}
  }
  function addToProgram(){
@@ -551,7 +567,8 @@ function showStudio(title,input,root){
    case 'stScale':zoom(1);break;
    case 'stFit':fit();break;
    case 'stFinder':useFinder();break;
-   case 'stCanvas':addToProgram();break;
+   case 'stCanvas':return openOnCanvas();
+   case 'stCopy':addToProgram();break;
    case 'stImport':importInput(inputId);break
   }
  };

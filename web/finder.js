@@ -102,7 +102,7 @@ function showToolFinder(){
     </div>
     <section id="tfInspector"></section>
    </div>
-   <small class="tfNotice">${L('A saját példányok a jelenlegi World részei. A program szerkesztése vagy visszaállítása új Worldöt indít.','Your instances belong to this World. Editing or resetting the program starts a new World.')}</small>
+   <small class="tfNotice">${L('Az élő OP futtatása és visszaállítása megőrzi a saját keresőket. A szerkeszthető program átépítése új Worldöt indít.','Running or resetting a live OP keeps your custom finders. Rebuilding the editable program starts a new World.')}</small>
   </div>`);
  const panel=$('finderPanel'),tree=$('tfTree'),canvas=$('tfCanvas'),inspector=$('tfInspector');
  const back=[];

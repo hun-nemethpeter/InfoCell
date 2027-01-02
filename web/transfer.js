@@ -1,31 +1,42 @@
-// Copy the editable OP projection into a regular main-editor graph. Use
-// editor IDs throughout, including the back edges to the enclosing function.
+// Share layout between the editable copy and the live view. In live mode
+// every local ID is bound to the corresponding existing cell from the snapshot.
+// The layout is never sent back to Program.build().
 function studioProgram(next,source,schema,reverse,bindings={}){
  const existing=users(next),pool=new Map(),args=new Map();
  const top=existing.length?Math.max(...existing.map(n=>n.y))+190:0;
  let y=top,fn;
- function constant(kind,value,x=550){
+ const live=bindings.live;
+ function bind(node,rid){
+  if(!live)return node;
+  if(!ptr(rid))throw Error(L('Hiányzó élő sejt','Missing live cell')+' · '+node.kind);
+  live.extra.set(node.id,rid);reverse.set(rid,node.id);
+  return node
+ }
+ function constant(kind,value,x=550,rid){
+  if(live&&next.nodes[reverse.get(rid)])return next.nodes[reverse.get(rid)];
   if(kind==='FunctionRef')return fn;
   if(kind==='Reference')return next.nodes[reverse.get(value)];
   if(kind==='Key'&&Object.hasOwn(K,value))return next.nodes[K[value]];
-  const key=kind+':'+value;
-  if(!pool.has(key))pool.set(key,make(next,kind,x,y,String(value),value));
+  const key=live?rid:kind+':'+value;
+  if(!pool.has(key))pool.set(key,bind(make(next,kind,x,y,String(value),value),rid));
   return pool.get(key)
  }
  function append(node,x){
-  const {kind,value,args:children}=node;
+  const {kind,value,args:children}=node,rid=live?.ids.get(node);
+  const edge=key=>live&&getEdge(rid,key);
   if(value!==undefined){
-   const ref=make(next,'ConstVar',x,y);
-   const target=constant(kind,value,x+275);
+   const ref=bind(make(next,'ConstVar',x,y),rid);
+   const target=constant(kind,value,x+275,edge('value'));
    if(!target)throw Error(L('A hivatkozás már nem érhető el.','The reference is no longer available.'));
    slot(ref,'value',target);y+=147;
    return ref
   }
-  const op=make(next,kind,x,y,kind==='Call'?node.method:undefined);
+  const op=bind(make(next,kind,x,y,kind==='Call'?node.method:undefined),rid);
   if(kind==='Block'){
-   let prior;
+   let prior,activation=edge('input');
    for(const child of children){
-    const link=make(next,'Activate',x+275,y);
+    const link=bind(make(next,'Activate',x+275,y),activation);
+    if(live)activation=getEdge(activation,'next');
     slot(link,'parent',op);slot(prior||op,prior?'next':'input',link);
     const instruction=append(child,x+550);
     slot(link,'input',instruction);link.y=instruction.y;prior=link
@@ -33,9 +44,9 @@ function studioProgram(next,source,schema,reverse,bindings={}){
    return op
   }
   if(kind==='Call'){
-   const parameters=make(next,'Parameters',x+275,y+147);
-   const method=make(next,'ConstVar',x+275,y,node.method+'Ref');
-   slot(method,'value',constant('Key',node.method,x+550));
+   const parameters=bind(make(next,'Parameters',x+275,y+147),edge('parameters'));
+   const method=bind(make(next,'ConstVar',x+275,y,node.method+'Ref'),edge('method'));
+   slot(method,'value',constant('Key',node.method,x+550,live&&getEdge(edge('method'),'value')));
    slot(op,'method',method);slot(op,'parameters',parameters);slot(op,'parentFunction',fn);
    y+=147;
    slot(parameters,'self',append(children[0],x+550));
@@ -59,35 +70,44 @@ function studioProgram(next,source,schema,reverse,bindings={}){
  const method=source.kind==='Function';
  if(method||bindings.function){
   const name=method?'Index::'+source.name:bindings.function;
-  fn=make(next,'Function',0,top,name);
+  fn=bind(make(next,'Function',0,top,name),live?.root);
   const body=append(method?source.args[0]:source,550);
   slot(fn,'op',body);
-  const {node,frame,index}=makeStack(next,fn);
+  const {node,frame,index,sentinel}=makeStack(next,fn);
+  if(live){
+   const head=getEdge(live.root,'stack'),frameId=getEdge(head,'value');
+   bind(node,head);bind(frame,frameId);bind(index,getEdge(frameId,'input'));bind(sentinel,getEdge(head,'previous'))
+  }
   for(const [key,n] of args){
    if(method&&(key==='self'||key===source.parameter))continue;
-   index.links[n.id]=make(next,'Number',275,y,'',0).id;y+=147
+   const value=live&&getEdge(live.extra.get(index.id),live.extra.get(n.id)||session.keys[key]);
+   if(!live||value)index.links[n.id]=constant('Number',0,275,value).id;
+   y+=147
   }
   const plan=[[fn,0,0],[node,0,1],[frame,0,2],[index,0,3]],paths=[[node.id,K.value,frame.id]];
   if(method){
    // Share the key object between the frame and receiver. An identically
    // labelled, separately allocated key would take the early return path.
-   const receiver=make(next,'StdIndex',275,y,'self');
-   const key=make(next,'Key',550,y,bindings.key||'green');
-   const other=make(next,'Key',550,y+150,'other');
-   const keep=make(next,'Number',825,y+150,'',7);
+   const data=live?.index;
+   const receiver=bind(make(next,'StdIndex',275,y,'self'),data?.receiver);
+   const key=constant('Key',bindings.key||'green',550,data?.key);
+   const other=constant('Key','other',550,data?.other);
+   const keep=constant('Number',7,825,data&&getEdge(data.receiver,data.other));
+   if(!other.sys)other.y=y+150;
+   keep.y=y+150;
    receiver.links[other.id]=keep.id;
    index.links[K.self]=receiver.id;
-   const param=constant('Key',source.parameter,1100);
+   const param=constant('Key',source.parameter,1100,data?.parameter);
    index.links[param.id]=key.id;
    plan.push([receiver,1,4],[key,1,2],[keep,2,4]);
    if(bindings.present!==false){
-    const item=make(next,'Number',825,y,'',5);
+    const item=constant('Number',5,825,data&&getEdge(data.receiver,data.key));
     receiver.links[key.id]=item.id;plan.push([item,0,4])
    }
    next.methodInput={receiver:receiver.id,key:key.id,initial:bindings.present!==false}
   }
   // The overview shows the actual chain of block instructions, with the
-  // receiver and call frame beside it. Full view keeps every operand editable.
+  // receiver and call frame beside it. Full view shows every operand.
   plan.push([body,1,0]);
   let row=0;
   for(let link=body.kind==='Block'&&target(next,body,'input');link;link=target(next,link,'next')){
@@ -109,7 +129,7 @@ function studioProgram(next,source,schema,reverse,bindings={}){
   next.focus=next.plan.map(([id])=>id);next.paths=paths;
   next.compact=body.kind==='Block'
  }else next.start=append(source,0).id;
- if(users(next).length>500)throw Error(L('A főgráfon legfeljebb 500 sejt lehet.','The program allows up to 500 cells.'));
+ if(!live&&users(next).length>500)throw Error(L('A főgráfon legfeljebb 500 sejt lehet.','The program allows up to 500 cells.'));
  return next
 }
 
@@ -187,4 +207,77 @@ function inspectPin(n,box){
   const id=e.target.closest('[data-jump]')?.dataset.jump;
   if(id)pinCell(+id)
  }
+}
+
+// The main canvas can show either the editable program or a studio result
+// in the same worker. Keep the editor's undo history and aliases independent.
+let liveView=null;
+function liveControls(){
+ const bar=$('liveBar');
+ bar.hidden=!liveView;
+ if(!liveView)return;
+ $('liveRoot').textContent=L('Élő OP','Live OP')+' #'+liveView.op;
+ $('liveRoot').onclick=()=>openExplorer(null,liveView.op);
+ $('liveExit').textContent=L('Vissza a programhoz','Back to program');
+ $('liveExit').disabled=executing||!!pending();
+ $('liveExit').onclick=closeLiveOp;
+ $('liveHint').textContent=pending()
+  ?L('Visszatérés előtt fejezd be a futást vagy állítsd vissza (R).','Finish or reset the run (R) to go back.')
+  :L('Az eredeti sejt léptethető.','Step through the original cell.')
+}
+function restoreEditor(){
+ const {editor}=liveView;
+ ({g,selected,runtime,logs,before,stackView,types}=editor);
+ session.extra=editor.extra;session.reverse=editor.reverse;
+ liveView=null;
+ project(null);
+ setTab(editor.tab);render(true)
+}
+async function openLiveOp(op,binding){
+ if(pending()||executing)return;
+ stop();endWire();
+ const editor=liveView?.editor||{g,selected,tab,stackView,types,runtime,logs,before,extra:session.extra,reverse:session.reverse};
+ const response=await request({openOp:{op,...binding}});
+ if(!response)return;
+ try{
+  const {root,index}=response.liveOp;
+  const ids=new WeakMap(),extra=new Map(editor.extra),reverse=new Map(editor.reverse);
+  const tree=studioProjection(index?root:op,ids);
+  if(index)tree.parameter=label(index.parameter);
+  const next=studioProgram(copy(editor.g),tree,session.studioTypes,reverse,{
+   ...binding,function:!index&&root!==op?nameOf(root):'',live:{root,index,ids,extra}
+  });
+  liveView={editor,op,root};
+  session.extra=extra;session.reverse=reverse;
+  g=next;selected=g.start;runtime=null;logs=[];before=null;stackView=types=false;
+  project(null);
+  dlg.close();rail();setMode('cursor');setTab(g.focus?'stack':'log');render(true)
+ }catch(err){
+  await request({closeOp:true});
+  if(liveView)restoreEditor();
+  throw err
+ }
+}
+async function closeLiveOp(){
+ if(!liveView||executing||pending())return;
+ stop();executing=true;controls();
+ try{
+  if(await request({closeOp:true}))restoreEditor()
+ }catch(err){notify(err.message)}
+ finally{executing=false;controls()}
+}
+async function resetLiveOp(){
+ if(!before||executing)return;
+ stop();executing=true;controls();
+ try{
+  if(!await request({resetOp:true}))return;
+  restoreLiveStart();logs=[]
+ }catch(err){notify(err.message)}
+ finally{executing=false;render(true)}
+}
+function restoreLiveStart(){
+ ({g,selected}=before);
+ session.extra=before.extra;session.reverse=before.reverse;
+ before=null;runtime=null;stackView=false;
+ project(null)
 }

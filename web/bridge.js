@@ -10,7 +10,7 @@ function engineStatus(){
  $('engineText').title=failure||'C++ · Emscripten / Embind · Web Worker'+(stats?' · '+numberText(stats.edges)+L(' él',' edges'):'');
  $('browse').innerHTML=icon('layers',15)+L('Sejtböngésző','Cell browser');
  $('studioOpen').disabled=$('finderOpen').disabled=executing||!!(session&&waiting.size);
- $('arcOpen').disabled=!!pending()||executing;
+ $('arcOpen').disabled=!!pending()||executing||!!liveView;
 }
 function initEngine(){
  installPinning();
@@ -118,7 +118,7 @@ function liveId(id){
 }
 function project(run){
  const {reverse,extra,aliases,keys}=session;
- const root=reverse.get(run.root),frames={},calls=[];
+ const root=reverse.get(run?.root),frames={},calls=[];
  const changed=[],visited=new Set();
  for(const [id,rid] of extra)if(!ptr(rid)){
   discard(g,[id]);reverse.delete(rid);extra.delete(id)
@@ -176,6 +176,7 @@ function project(run){
  }
  for(const [id,rid] of Object.entries(aliases))sync(g.nodes[id],rid);
  for(const [id,rid] of extra)sync(g.nodes[id],rid);
+ if(!run)return;
  const activeId=reverse.get(run.current);
  let cursor;
  if(g.methodInput&&!run.done&&ptr(run.current)&&!g.focus?.includes(activeId)){
@@ -207,13 +208,16 @@ async function tick(both=false,steps=1,frame=false){
  if(executing||!pending()&&(!current()||current().live))return;
  const stamp=generation;
  if(!pending()){
-  before=snapshot();logs=[];runtime=null;queueRoot=both?g.second:null
+  if(liveView)selected=g.start;
+  before=snapshot();logs=[];runtime=null;queueRoot=both?g.second:null;
+  if(liveView)Object.assign(before,{reverse:new Map(session.reverse),extra:new Map(session.extra)})
  }
  executing=true;controls();
  try{
   const args={steps,frame};
   if(!pending()){
-   if(current()?.sys){
+   if(liveView)args.startOp=liveView.op;
+   else if(current()?.sys){
     const key=Object.keys(K).find(k=>K[k]===selected);
     const kind=Object.keys(T).find(k=>T[k]===selected);
     if(!key&&!kind)throw Error(L('A kijelölt sejt már nem érhető el.','This cell is no longer available.'));
@@ -235,8 +239,14 @@ async function tick(both=false,steps=1,frame=false){
   stop();runtime=null;
   logs.push({node:selected,name:title(current()),text:e.message,error:true});
   setTab('log');notify(e.message);
-  if(before)g=copy(before.g);
-  invalidate()
+  if(liveView){
+   // The worker has unwound the failed invocation. Read the resulting graph
+   // without dropping the worker or any of its studio and finder objects.
+   if(await request({})&&before)restoreLiveStart()
+  }else{
+   if(before)g=copy(before.g);
+   invalidate()
+  }
  }finally{
   if(stamp===generation)executing=false;
   render(autoFit)

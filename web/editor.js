@@ -779,7 +779,7 @@ function card(n,ports){
  '<text x="66" y="35" font-size="'+(name.length>9?15:18)+'" font-weight="650" fill="#192740" letter-spacing="-.45">'+esc(short(name,12))+'</text>'+
  (sub.length>13&&sub.startsWith('op::')&&sub.includes('Or')?'<text x="66" y="51" font-family="var(--mono)" font-size="12.2" fill="#697992">'+esc(sub.slice(0,sub.lastIndexOf('Or')))+'<tspan x="66" dy="14">'+esc(sub.slice(sub.lastIndexOf('Or')))+'</tspan></text>':
  '<text x="66" y="56" font-family="var(--mono)" font-size="'+(sub.length>10?13.1:14)+'" fill="#697992">'+esc(short(sub,13))+'</text>')+
- (n.sys?'':ports.length?ports.map(p=>port(p.x-n.x,p.y-n.y)).join(''):port(W,H/2))+'</g>';
+ (n.sys||liveView?'':ports.length?ports.map(p=>port(p.x-n.x,p.y-n.y)).join(''):port(W,H/2))+'</g>';
 }
 function paint(refit=false){
  const {nodes,links}=visible(),byPair={},ports={},lines=[],labels=[];
@@ -836,13 +836,13 @@ function library(){
 }
 function inspector(){
  const n=current(),box=$('inspector'),pos=box.scrollTop;
- $('remove').disabled=!n||n.sys||!!pending();
+ $('remove').disabled=!!liveView||!n||n.sys||!!pending();
  if(n?.live)return inspectPin(n,box);
  if(!n){box.innerHTML=L('<div class="emptymsg">Jelölj ki egy sejtet a gráfon, vagy adj hozzá egyet a sejtkészletből.</div>','<div class="emptymsg">Select a cell on the graph or add one from the cell library.</div>');return}
  const {kind,id}=n,d=kinds[kind],frame=runtime?.frames[id];
  const inputs=displaySlots(n);
  const keys=[...new Set([...inputs.map(s=>K[s]),...Object.keys(n.links).filter(k=>k!==K.__type__)])];
- const locked=pending()||n.sys?' disabled':'',num=kind==='Number',bool=kind==='Bool';
+ const locked=liveView||pending()||n.sys?' disabled':'',num=kind==='Number',bool=kind==='Bool';
  const test=g.example==='same'&&g.second&&g.nodes[g.second]&&g.nodes[g.start];
  const rows=keys.map(k=>{
   const key=g.nodes[k],t=g.nodes[n.links[k]],name=title(key),changed=last()?.changed?.[0]===id&&last()?.changed[1]===k;
@@ -860,7 +860,8 @@ function inspector(){
  source('OpActivator.cc',d.line||83,'OpActivator.cc')+
  (test?'<button id="runBoth" class="outline" '+(pending()?'disabled':'')+'>'+icon('play',15)+L('Mindkét Same futtatása</button>','Run both comparisons</button>'):'')+
  (demos[g.example]?.[3]?'<div>'+source('tests/CellTest.cc',demos[g.example][3],demos[g.example][0])+'</div>':'')+'</div>';
- enhanceInspector(n);
+ if(!liveView)enhanceInspector(n);
+ else box.querySelector('.headcell .id').textContent='#'+liveId(id);
  const inspect=document.createElement('button');inspect.className='outline liveLink';
  inspect.textContent=L('Megnyitás a sejtböngészőben','Inspect live C++ cell');
  inspect.onclick=()=>openExplorer(n.id);box.querySelector('.fields').append(inspect);
@@ -880,7 +881,7 @@ function inspector(){
  if($('runBoth'))$('runBoth').onclick=()=>runTogether();
  box.querySelectorAll('[data-slot]').forEach(b=>b.onclick=()=>{
   const key=b.dataset.slot;
-  if(pending()){if(n.links[key])select(n.links[key]);return}
+  if(liveView||pending()){if(n.links[key])select(n.links[key]);return}
   pick(n,key);
  });
  box.querySelectorAll('[data-keynode]').forEach(b=>b.onclick=()=>{
@@ -922,9 +923,12 @@ function controls(){
  $('play').innerHTML=timer?icon('pause',16)+L('Szünet','Pause'):icon('play',16)+(pending()?L('Folytatás','Resume'):L('Aktiválás','Activate'));
  $('play').disabled=$('step').disabled=((!current()||current().live)&&!pending())||executing;
  if(timer)$('play').disabled=false;
- engineStatus();updateRunner();
- $('reset').disabled=!before;$('arrange').disabled=!users(g).length||!!pending();
- $('undo').disabled=!undoList.length||!!pending();$('redo').disabled=!redoList.length||!!pending();
+ engineStatus();updateRunner();liveControls();
+ $('reset').disabled=!before||executing;$('arrange').disabled=!!liveView||!users(g).length||!!pending();
+ $('undo').disabled=!!pending()||executing||(!liveView&&!undoList.length);
+ $('redo').disabled=!!liveView||!redoList.length||!!pending();
+ $('library').inert=!!liveView;
+ for(const id of ['quickRecursion','blank','examples','openExamples'])$(id).disabled=!!liveView;
  $('types').setAttribute('aria-checked',types);
  $('speed').textContent=L(String(speed).replace('.',',')+'×',String(speed)+'×');
 }
@@ -940,14 +944,17 @@ function storeUndo(snap=snapshot()){
  undoList.push(snap);if(undoList.length>60)undoList.shift();redoList=[];
 }
 function edit(fn,refit=true){
+ if(liveView)return;
  if(pending())return notify(L('A szerkesztéshez fejezd be vagy állítsd vissza az aktiválást.','Finish or reset the activation before editing the graph.'));
  storeUndo();clearRun();stackView=false;fn();render(refit);
 }
 function restore(from,to){
+ if(liveView)return closeLiveOp();
  if(!from.length||pending())return;
  stop();to.push(snapshot());clearRun();({g,selected}=from.pop());render(true);
 }
 function reset(){
+ if(liveView)return resetLiveOp();
  if(!before)return;
  ({g,selected}=before);clearRun();render(true);
 }
@@ -1069,6 +1076,7 @@ function remove(){
  else action();
 }
 function loadGraph(next,id){
+ if(liveView)return notify(L('Előbb térj vissza a programhoz.','Return to the program first.'));
  stop();endWire();rail();stackView=false;if(pending())reset();storeUndo();clearRun();g=next;selected=id||g.start;types=false;setMode('cursor');
  $('filter').value='';library();$('inspector').scrollTop=0;setTab(g.focus?'stack':'log');render(true);
 }
@@ -1124,10 +1132,16 @@ function files(){
  modal(L('Gráf mentése és betöltése','Save or load graph'),L('<p>A JSON-fájl a sejteket, a hivatkozásokat és az elrendezést tartalmazza. A futási napló csak az oldalon látható.</p>','<p>The JSON file stores the cells, their connections and the graph layout. The activation log stays in this tab.</p>')+
  '<button class="choice" id="download">'+icon('save')+L('Gráf mentése (.json)</button><button class="choice" id="openFile">','Save graph (.json)</button><button class="choice" id="openFile">')+icon('load')+L('Gráf betöltése (.json)</button>','Load graph (.json)</button>')+
  '<button class="choice" id="newGraph">'+icon('blank')+L('Új gráf</button>','New graph</button>'));
+ if(liveView){
+  $('openFile').disabled=$('newGraph').disabled=true;
+  $('download').textContent=L('Eredeti program mentése (.json)','Save original program (.json)')
+ }
  $('download').onclick=()=>{
-  const snapshotG=before?.g||g;
+  const editor=liveView?.editor;
+  const snapshotG=editor?editor.before?.g||editor.g:before?.g||g;
+  const start=editor?editor.selected:selected;
   const a=document.createElement('a');a.download='infocell.json';
-  a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,start:snapshotG.nodes[selected]?selected:snapshotG.start,cells:users(snapshotG).map(n=>{const {sampleNames,...cell}=n;cell.label=nodeLabel(n);return cell})},null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);dlg.close();
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({version:1,start:snapshotG.nodes[start]?start:snapshotG.start,cells:users(snapshotG).map(n=>{const {sampleNames,...cell}=n;cell.label=nodeLabel(n);return cell})},null,2)],{type:'application/json'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);dlg.close();
  };
  $('openFile').onclick=()=>{dlg.close();$('upload').click()};
  $('newGraph').onclick=()=>{dlg.close();loadGraph(demo('blank'))};
@@ -1202,7 +1216,7 @@ graphEl.addEventListener('pointermove',e=>{
  const d=drag;if(!d||d.id!==e.pointerId)return;
  const dx=e.clientX-d.x,dy=e.clientY-d.y;
  if(!d.moved&&Math.hypot(dx,dy)<4)return;
- if(!d.moved&&d.mode==='node'&&!d.n.live&&!pending()&&!stackView)d.snap=snapshot();
+ if(!liveView&&!d.moved&&d.mode==='node'&&!d.n.live&&!pending()&&!stackView)d.snap=snapshot();
  d.moved=true;
  if(d.mode==='node'&&!pending()&&!stackView){
   autoFit=false;if(g.compact&&!types&&!d.n.live){
@@ -1221,7 +1235,7 @@ function edgeClick(id,key){
  select(id);
  if(n.live)return;
  if(key===K.__type__)systemInfo(g.nodes[n.links[key]]);
- else if(!pending())pick(n,key);
+ else if(!liveView&&!pending())pick(n,key);
 }
 function release(e){
  pointers.delete(e.pointerId);pinch=null;board.classList.remove('grabbing');
@@ -1426,7 +1440,7 @@ async function showTests(){
 function updateRunner(){
  const stack=framesIn(g,runtime,selected),recursive=g.example==='recursion';
  $('stackTab').innerHTML=icon('layers',16)+'<span>'+L('Verem','Stack')+'</span><small>'+stack.length+'</small>';
- const hasFn=recursive||g.example==='call'||stack.length||['Call','Function'].includes(current()?.kind);
+ const hasFn=!!g.focus||recursive||g.example==='call'||stack.length||['Call','Function'].includes(current()?.kind);
  $('runner').hidden=!hasFn;
  $('showStack').hidden=!stack.length;
  $('showStack').textContent=stackView?L('Programgráf','Program graph'):L('Veremgráf','Stack graph');

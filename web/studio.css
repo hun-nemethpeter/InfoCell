@@ -120,3 +120,8 @@ dialog:has(#studio) .scroll{padding:0}
 #stExpr button svg{color:var(--opInk)}
 #stExpr button:hover{box-shadow:inset 0 0 0 1px var(--opInk)}
 .stHead{scroll-margin:10px}
+#liveBar:not([hidden]){display:flex;align-items:center;gap:8px;flex-shrink:0;padding:5px 13px;border-bottom:1px solid #c8e5de;background:#effaf7;font-size:.81rem;color:#155d4d}
+#liveBar button{font-size:.81rem;height:31px;color:#096850}
+#liveRoot{background:#d4f3e8;font:650 .81rem var(--mono)}
+#liveExit{margin-left:auto;background:white;border-color:#96c9b9}
+@container(max-width:520px){#liveHint{display:none}}

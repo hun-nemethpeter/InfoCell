@@ -1,5 +1,5 @@
 #pragma once
-#include "Snapshot.h"
+#include "LiveOp.h"
 #include "cells/OpActivator.h"
 #include <nlohmann/json.hpp>
 #include <limits>
@@ -14,6 +14,7 @@ struct Program {
     CellRegistry& registry;
     std::map<std::string, CellI*> types;
     std::map<std::string, Id> aliases;
+    LiveOp live{w};
     std::unique_ptr<OpActivator> runner;
     std::unordered_set<Id> allocated;
     std::vector<std::pair<Id,Id>> savedStacks;
@@ -133,9 +134,19 @@ struct Program {
             if (f.has(k.op)) prepareBody(f[k.op],f,seen);
         }
     }
+    bool running() const { return runner && !runner->finished(); }
+
+    void rewindLive() {
+        if (!live.attached()) throw std::runtime_error("No live OP");
+        runner.reset();
+        savedStacks.clear();
+        live.rewind();
+    }
+
     void start(CellI& c) {
         auto& type=c.__type__();
-        if(runner && !runner->finished()) throw std::runtime_error("Activation in progress");
+        if(running()) throw std::runtime_error("Activation in progress");
+        if (live.attached()) live.begin();
         root=id(c);count=0;peak=0;fn=0;savedStacks.clear();
         if (&type==&w.std.op.Function) {
             if(!c.has(k.stack)) dynamic_cast<Object&>(c).createSelfStack();
@@ -194,6 +205,7 @@ struct Program {
                         schema->addMember(key,w.op.member(key,c[k.value][k.value].__type__()));
                 }
             }
+            live.beforeStep(c, state);
             auto prior=fn;
             runner->step();
             auto& next=runner->current();

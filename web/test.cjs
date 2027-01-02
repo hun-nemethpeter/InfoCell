@@ -218,6 +218,106 @@ async function run(){
  const projected=samples.project({...editor,...state,graph:e.snapshot()},compiledMethod.function);
  assert.equal(projected.name,'remove');assert.equal(projected.parameter,'key');
  assert.deepEqual(projected.args[0].args.map(op=>op.kind),['If','Erase','Call']);
+ // The default execution path must never rebuild the program or replay registrations.
+ const liveEntry=output(studioMatch)[0],storedRoot=member(member(finder,'knowledge'),'rootNode');
+ const invalid=request=>assert(JSON.parse(e.request(JSON.stringify(request))).error);
+ invalid({openOp:{op:finder}});
+ invalid({openOp:{op:eq.op}});
+ invalid({openOp:{op:compiledMethod.op,key:'other'}});
+ const open=(op,params={})=>send({openOp:{op,...params},stability:true});
+ const close=()=>send({closeOp:true,snapshot:false});
+ const sum=create('compile',node('Add',num(1),num(2)));
+ const sumView=open(sum.op);
+ assert.equal(sumView.liveOp.root,sum.op);
+ invalid({startOp:compiledMethod.op,steps:1});
+ invalid({startOp:sum.op+2**32,steps:1});
+ const firstStep=send({startOp:sum.op,steps:1,snapshot:false});
+ assert.equal(firstStep.run.root,sum.op);
+ invalid({openOp:{op:compiledMethod.op}});
+ invalid({closeOp:true});
+ const sumResult=send({steps:20000,stability:true});
+ assert.equal(graph(sumResult).label(graph(sumResult).edge(sum.op,'value')),'3');
+ close();
+ // A write to a shared object is visible to a separately compiled OP.
+ // Reset undoes the last invocation, while closing preserves its effects.
+ const write=create('compile',samples.studioSamples(true).set);
+ const readBack=create('compile',getPixel);
+ const writeStart=open(write.op);
+ const {edge:sharedEdge}=graph(writeStart);
+ const pixel=sharedEdge(sharedEdge(compiled.op,'lhs'),'cell');
+ const target=graph(writeStart).edge(pixel,'value');
+ const previous=graph(writeStart).edge(target,'green');
+ const runLive=op=>send({startOp:op,steps:20000,stability:true});
+ const written=runLive(write.op);
+ assert.equal(graph(written).label(graph(written).edge(target,'green')),'7');
+ const undone=send({resetOp:true,stability:true});
+ assert.equal(graph(undone).edge(target,'green'),previous);
+ runLive(write.op);
+ close();
+ open(readBack.op);
+ const readValue=runLive(readBack.op);
+ assert.equal(graph(readValue).label(graph(readValue).edge(readBack.op,'value')),'7');
+ close();
+ const returning=create('op',node('Return',num(7)));
+ open(returning.op);
+ const returned=runLive(returning.op);
+ assert.equal(graph(returned).label(graph(returned).edge(returning.function,'value')),'7');
+ close();
+ const badDivide=create('compile',node('Divide',num(1),num(0)));
+ send({openOp:{op:badDivide.op},snapshot:false});
+ invalid({startOp:badDivide.op,steps:20000});
+ close();
+ const methodView=open(compiledMethod.op);
+ const view=methodView.liveOp,head=graph(methodView).edge(view.root,'stack');
+ assert.equal(view.root,compiledMethod.function);
+ assert.equal(graph(methodView).edge(view.root,'op'),compiledMethod.op);
+ const enter=()=>send({startOp:view.op,steps:20000,frame:true,snapshot:false});
+ assert.equal(enter().run.peak,2);
+ assert.equal(send({steps:20000,frame:true,snapshot:false}).run.peak,3);
+ const reset=()=>send({resetOp:true,stability:true});
+ const interrupted=reset();
+ assert.equal(graph(interrupted).edge(view.root,'stack'),head);
+ assert(!graph(interrupted).edge(head,'next'));
+ const {receiver,key:frameKey}=view.index;
+ const metadata=result=>{
+  const snapshot=e.snapshot(),type=snapshot[snapshot[receiver]+1],{edge}=graph(result);
+  return edge(edge(type,'members'),'index')
+ };
+ const descriptor=graph(interrupted).edge(metadata(interrupted),'green');
+ assert(descriptor);
+ for(let i=0;i<2;++i){
+  const done=send({startOp:view.op,steps:20000,stability:true});
+  assert.equal(done.run.root,compiledMethod.function);
+  assert(done.run.done&&!graph(done).edge(receiver,'green')&&!graph(done).edge(metadata(done),'green'));
+  const restored=reset();
+  assert.equal(graph(restored).edge(metadata(restored),'green'),descriptor);
+  assert.equal(graph(restored).label(graph(restored).edge(receiver,'green')),'5');
+  assert.equal(graph(restored).edge(graph(restored).edge(graph(restored).edge(head,'value'),'input'),'key'),frameKey);
+  assert.equal(restored.stats.cells,interrupted.stats.cells)
+ }
+ close();
+ const missing=open(directMethod.op,{present:false});
+ assert.equal(missing.liveOp.root,directMethod.function);
+ const early=send({startOp:directMethod.op,steps:20000,stability:true});
+ assert(early.run.done&&early.run.peak===3);
+ close();
+ // A hand-built Return may expose the temporary stack node itself.
+ const stackRead=node('Get',leaf('FunctionRef',0),leaf('Key','stack'));
+ const borrowed=create('op',{...method,args:[node('Return',stackRead)]});
+ const stackView=open(borrowed.op,{present:false});
+ const borrowedHead=graph(stackView).edge(borrowed.function,'stack');
+ const stackResult=runLive(borrowed.op);
+ assert(borrowedHead && graph(stackResult).edge(borrowed.function,'value')===borrowedHead);
+ close();
+ const sameWorld=operation('match',compiled.op,'knowledge');
+ assert.equal(graph(sameWorld).edge(borrowed.function,'value'),0);
+ assert.equal(graph(sameWorld).label(graph(sameWorld).edge(returning.function,'value')),'7');
+ assert.equal(graph(sameWorld).edge(graph(sameWorld).edge(finder,'knowledge'),'rootNode'),storedRoot);
+ assert.equal(output(sameWorld)[0],liveEntry);
+ assert.equal(graph(sameWorld).edge(liveEntry,'effect'),green5);
+ assert.equal(graph(sameWorld).edge(directMethod.function,'stack'),0);
+ assert.equal(graph(sameWorld).edge(compiledMethod.function,'stack'),0);
+ console.log('PASS · original OP IDs, interrupted frame rollback, repeated runs and persistent ToolFinder');
  let shortPath;
  for(const present of [false,true]){
   const g=samples.studioProgram(samples.demo('blank'),projected,editor.studioTypes,new Map(),{present});

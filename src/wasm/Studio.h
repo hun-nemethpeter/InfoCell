@@ -24,6 +24,7 @@ class Studio
     std::map<std::string, std::unique_ptr<Object>> unknowns;
     std::map<std::string, Ast::Base*> sources;
     std::map<std::string, Json> results;
+    std::map<Id, StudioEntry> entries;
     // Use the existing method compilation stages on a private declaration.
     // Recompiling the built-in Index would replace the methods of every user.
     struct MethodCompiler final : Compiler {
@@ -199,9 +200,14 @@ class Studio
             return fn;
         }
         if (kind == "Call") {
-            auto& method = w.op.const_(w.name(node.at("method").get<std::string>()));
-            auto& call = w.op.call(op(args[0], function), method);
-            call(k.key, op(args[1], function));
+            // The interpreter activates the OPs stored directly in this map.
+            // Op::call wraps its inputs in AST parameter initializers.
+            auto& call = create(w.std.op.Call);
+            auto& parameters = *new Map(w, w.std.Cell, w.std.Cell);
+            parameters.add(k.self, op(args[0], function));
+            parameters.add(k.key, op(args[1], function));
+            call.set(k.method, w.op.const_(w.name(node.at("method").get<std::string>())));
+            call.set(k.parameters, parameters);
             call.set(k.parentFunction, *function);
             return call;
         }
@@ -299,7 +305,23 @@ public:
 
     const std::set<Id>& programReferences() const { return references; }
 
-    Json run(const Json& request)
+    Json open(Program& program, const Json& request)
+    {
+        const auto& op = request.at("op");
+        if (!op.is_number_unsigned() || op.get<uint64_t>() > std::numeric_limits<Id>::max()
+            || !entries.contains(op.get<Id>())) throw std::invalid_argument("Expected a concrete studio OP");
+        const auto& entry = entries.at(op.get<Id>());
+        CellI* key = nullptr;
+        if (!entry.indexParameter.empty()) {
+            const auto name = request.value("key", "green");
+            if (!validName(name) || name == "other" || name == "__type__")
+                throw std::invalid_argument("Invalid Index key");
+            key = &w.name(name);
+        }
+        return program.live.open(entry, key, request.value("present", true));
+    }
+
+    Json run(Program& program, const Json& request)
     {
         const auto action = request.at("action").get<std::string>();
         const bool direct = action == "op";
@@ -318,8 +340,17 @@ public:
         Json result = {{"action", action}};
         CellI* output = nullptr;
         if (direct) {
-            output = &op(tree);
-            if (syntax.method) {
+            if (syntax.control && !syntax.method) {
+                auto& fn = *new Object(w, w.std.op.Function, "run");
+                fn.set(k.state, w.std.op.State.ready);
+                fn.set(k.op, op(tree, &fn));
+                output = &fn;
+            } else {
+                output = &op(tree);
+            }
+            if (syntax.control) {
+                std::set<Id> seen;
+                program.prepareBody((*output)[k.op], *output, seen);
                 result["function"] = id(*output);
                 functions.insert(id(*output));
                 output = &(*output)[k.op];
@@ -342,6 +373,11 @@ public:
         }
         if (output) {
             result["op"] = id(*output);
+            if (!syntax.unknown) {
+                const auto root = syntax.control || !syntax.parameters.empty()
+                    ? result.at("function").get<Id>() : id(*output);
+                entries.emplace(id(*output), StudioEntry{id(*output), root, syntax.parameters, syntax.parameter});
+            }
             if (!syntax.control && syntax.parameters.empty() && primitives.contains(tree.at("kind").get<std::string>())) {
                 result["finder"] = true;
                 const bool equation = syntax.unknown && &output->__type__() == &w.std.op.Equal;

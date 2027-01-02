@@ -22,7 +22,10 @@ Nyisd meg a gráf feletti **AST / OP** szerkesztőt. A kezdő fa a `pixel.green 
 
 1. Az **AST → Minták** listában válaszd az **Index::remove(key: Cell)** függvényt. Átírhatod a fejlécét és a blokk három utasítását. A `SampleASTs.svg` két metódusának mai neve `hasMember` és `removeMember`. Mindkettőt a `self.__type__` sejten hívjuk meg.
 2. Kattints a **compile** gombra. Az **OP** fülön megjelenik a lefordított függvény. Kattints egy utasításra a gráf fölött, hogy a megfelelő sejthez ugorj. Nyisd ki az egyik összecsukott `Get` ágat, és kövesd a veremkereten át vezető útvonalat. A színes fejlécre kattintva név szerint is kereshetsz műveletet.
-3. Válassz próbakulcsot, és állítsd be, hogy szerepeljen-e az Indexben. A **Főgráfra → Hozzáadás** a programhoz adja a futtatható másolatot, és új Worldöt indít. Próbáld ki a **Lépés**, a **Keretlépés** és a **Futtatás a végéig** gombokat. A meglévő kulcs az Indexből és a típusleírásból is eltűnik. Hiányzó kulcsnál a függvény azonnal visszatér. Az `other → 7` bejegyzés mindkét esetben megmarad.
+3. Válassz próbakulcsot, és állítsd be, hogy szerepeljen-e az Indexben. A **Főgráfra** gomb az eredeti függvényt nyitja meg ugyanabban a Worldben. Az **Élő OP** sorban a lefordított törzs azonosítója látszik. Próbáld ki a **Lépés**, a **Keretlépés** és a **Futtatás a végéig** gombokat. A meglévő kulcs az Indexből és a típusleírásból is eltűnik. Hiányzó kulcsnál a függvény azonnal visszatér. Az `other → 7` bejegyzés mindkét esetben megmarad.
+4. Az **Aktiválás visszaállítása** (R) az utolsó indítás előtti állapothoz visz vissza, akár egy hívás közepén is. A **Vissza a programhoz** gombbal futás vagy visszaállítás után visszatérhetsz a szerkesztőbe. A saját ToolFinderek és regisztrációik megmaradnak.
+
+Az élő nézetben a gráf szerkezete csak olvasható. A megosztott adatokat a futó OP módosíthatja. Szerkeszthető példányhoz a külön **Másolat… → Hozzáadás** műveletet válaszd. Ez új Worldöt indít, és törli a saját ToolFindereket.
 
 A **Kitűzés** gombbal a sejtböngészőből, a ToolFinderből vagy az ARC nézetből élő sejtet tehetsz a főgráfra. A tulajdonságoknál egy kulcsra vagy célra kattintva tovább követheted az éleket. A kitűzött sejtek az adott Worldben láthatók, csak olvashatók és kimaradnak a mentett programból.
 
