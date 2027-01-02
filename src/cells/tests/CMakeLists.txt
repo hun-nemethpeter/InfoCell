@@ -25,6 +25,7 @@ add_executable(cellstest
     PromptScopeTest.cc
     CellTest.cc
     CompilerRegressionTest.cc
+    LinkedScopeTest.cc
 )
 add_test(NAME CellsTest COMMAND cellstest)
 
